@@ -355,7 +355,7 @@ CREATE POLICY "Public read active campus announcements"
 DROP POLICY IF EXISTS "Authenticated users can submit moderation reports" ON public.moderation_reports;
 CREATE POLICY "Authenticated users can submit moderation reports"
   ON public.moderation_reports FOR INSERT
-  WITH CHECK (auth.uid() IS NOT NULL AND (reporter_user_id IS NULL OR reporter_user_id = auth.uid()));
+  WITH CHECK (auth.uid() IS NOT NULL AND reporter_user_id = auth.uid());
 
 DROP POLICY IF EXISTS "Users can view own moderation reports" ON public.moderation_reports;
 CREATE POLICY "Users can view own moderation reports"
@@ -402,7 +402,7 @@ BEGIN
   CREATE POLICY "Anyone can view social posts" ON public.social_posts FOR SELECT USING (true);
   DROP POLICY IF EXISTS "Anyone can create social posts" ON public.social_posts;
   DROP POLICY IF EXISTS "Authenticated users can create social posts" ON public.social_posts;
-  CREATE POLICY "Authenticated users can create social posts" ON public.social_posts FOR INSERT WITH CHECK (auth.uid() IS NOT NULL AND (author_user_id IS NULL OR author_user_id = auth.uid()));
+  CREATE POLICY "Authenticated users can create social posts" ON public.social_posts FOR INSERT WITH CHECK (auth.uid() IS NOT NULL AND author_user_id = auth.uid());
   DROP POLICY IF EXISTS "Anyone can update social posts" ON public.social_posts;
   DROP POLICY IF EXISTS "Authors can update own social posts" ON public.social_posts;
   CREATE POLICY "Authors can update own social posts" ON public.social_posts FOR UPDATE USING (auth.uid() IS NOT NULL AND auth.uid() = author_user_id) WITH CHECK (auth.uid() IS NOT NULL AND auth.uid() = author_user_id);
@@ -446,7 +446,7 @@ BEGIN
   CREATE POLICY "Anyone can view post comments" ON public.post_comments FOR SELECT USING (true);
   DROP POLICY IF EXISTS "Anyone can insert post comments" ON public.post_comments;
   DROP POLICY IF EXISTS "Authenticated users can insert post comments" ON public.post_comments;
-  CREATE POLICY "Authenticated users can insert post comments" ON public.post_comments FOR INSERT WITH CHECK (auth.uid() IS NOT NULL AND (author_user_id IS NULL OR author_user_id = auth.uid()));
+  CREATE POLICY "Authenticated users can insert post comments" ON public.post_comments FOR INSERT WITH CHECK (auth.uid() IS NOT NULL AND author_user_id = auth.uid());
   DROP POLICY IF EXISTS "Anyone can update post comments" ON public.post_comments;
   DROP POLICY IF EXISTS "Authors can update own post comments" ON public.post_comments;
   CREATE POLICY "Authors can update own post comments" ON public.post_comments FOR UPDATE USING (auth.uid() IS NOT NULL AND auth.uid() = author_user_id) WITH CHECK (auth.uid() IS NOT NULL AND auth.uid() = author_user_id);
@@ -484,7 +484,7 @@ BEGIN
   DROP POLICY IF EXISTS "Anyone can insert message comments" ON public.message_comments;
   DROP POLICY IF EXISTS "Participants can insert message comments" ON public.message_comments;
   CREATE POLICY "Participants can insert message comments" ON public.message_comments FOR INSERT WITH CHECK (
-    auth.uid() IS NOT NULL AND (author_user_id IS NULL OR author_user_id = auth.uid()) AND EXISTS (
+    auth.uid() IS NOT NULL AND author_user_id = auth.uid() AND EXISTS (
       SELECT 1 FROM public.anonymous_messages m
       WHERE m.id = message_comments.message_id
         AND (m.recipient_user_id = auth.uid() OR m.sender_user_id = auth.uid())
@@ -512,11 +512,11 @@ BEGIN
   CREATE POLICY "Anyone can view community rooms" ON public.community_rooms FOR SELECT USING (true);
   DROP POLICY IF EXISTS "Anyone can create community rooms" ON public.community_rooms;
   DROP POLICY IF EXISTS "Authenticated users can create community rooms" ON public.community_rooms;
-  CREATE POLICY "Authenticated users can create community rooms" ON public.community_rooms FOR INSERT WITH CHECK (creator_user_id IS NULL OR creator_user_id = auth.uid());
+  CREATE POLICY "Authenticated users can create community rooms" ON public.community_rooms FOR INSERT WITH CHECK (auth.uid() IS NOT NULL AND creator_user_id = auth.uid());
   DROP POLICY IF EXISTS "Anyone can update community rooms" ON public.community_rooms;
   DROP POLICY IF EXISTS "Creators can update community rooms" ON public.community_rooms;
   DROP POLICY IF EXISTS "Users can update room icons and metadata" ON public.community_rooms;
-  CREATE POLICY "Creators can update community rooms" ON public.community_rooms FOR UPDATE USING (creator_user_id IS NULL OR auth.uid() = creator_user_id OR public.is_admin()) WITH CHECK (creator_user_id IS NULL OR auth.uid() = creator_user_id OR public.is_admin());
+  CREATE POLICY "Creators can update community rooms" ON public.community_rooms FOR UPDATE USING (auth.uid() IS NOT NULL AND (auth.uid() = creator_user_id OR public.is_admin())) WITH CHECK (auth.uid() IS NOT NULL AND (auth.uid() = creator_user_id OR public.is_admin()));
   DROP POLICY IF EXISTS "Creators can delete community rooms" ON public.community_rooms;
   CREATE POLICY "Creators can delete community rooms" ON public.community_rooms FOR DELETE USING (auth.uid() IS NOT NULL AND auth.uid() = creator_user_id);
 
@@ -536,7 +536,7 @@ BEGIN
   CREATE POLICY "Anyone can view room messages" ON public.room_messages FOR SELECT USING (true);
   DROP POLICY IF EXISTS "Anyone can insert room messages" ON public.room_messages;
   DROP POLICY IF EXISTS "Authenticated users can insert room messages" ON public.room_messages;
-  CREATE POLICY "Authenticated users can insert room messages" ON public.room_messages FOR INSERT WITH CHECK (auth.uid() IS NOT NULL AND (author_user_id IS NULL OR author_user_id = auth.uid()));
+  CREATE POLICY "Authenticated users can insert room messages" ON public.room_messages FOR INSERT WITH CHECK (auth.uid() IS NOT NULL AND author_user_id = auth.uid());
   DROP POLICY IF EXISTS "Anyone can update room messages" ON public.room_messages;
   DROP POLICY IF EXISTS "Authors can update own room messages" ON public.room_messages;
   CREATE POLICY "Authors can update own room messages" ON public.room_messages FOR UPDATE USING (auth.uid() IS NOT NULL AND auth.uid() = author_user_id) WITH CHECK (auth.uid() IS NOT NULL AND auth.uid() = author_user_id);
@@ -828,6 +828,10 @@ DECLARE
   v_is_recipient boolean := false;
   v_comment_id uuid;
 BEGIN
+  IF p_text IS NULL OR LENGTH(TRIM(p_text)) = 0 OR LENGTH(TRIM(p_text)) > 2000 THEN
+    RAISE EXCEPTION 'Reply text must be between 1 and 2000 characters';
+  END IF;
+
   SELECT * INTO v_msg FROM public.anonymous_messages WHERE id = p_message_id;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Message not found';

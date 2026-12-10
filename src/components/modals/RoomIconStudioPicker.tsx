@@ -112,7 +112,7 @@ export const RoomIconStudioPicker: React.FC<RoomIconStudioPickerProps> = ({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
+        accept="image/jpeg,image/png,image/webp,image/gif"
         onChange={handleGalleryFileChange}
         className="hidden"
       />

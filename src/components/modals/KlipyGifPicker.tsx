@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { X, Search, Loader2, Film, RefreshCw, History, Flame, Clock } from 'lucide-react';
 import { KlipyGifItem } from '../../types/index.ts';
+import { sanitizeSafeMediaUrl } from '../../utils/urlSanitizer.ts';
 
 interface KlipyGifPickerProps {
   isOpen: boolean;
@@ -96,7 +97,7 @@ export const KlipyGifPicker: React.FC<KlipyGifPickerProps> = ({
   isOpen,
   onSelect,
   onClose,
-  customerId = 'bopoi_campus_student',
+  customerId = 'bopoi_user',
 }) => {
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -344,12 +345,20 @@ export const KlipyGifPicker: React.FC<KlipyGifPickerProps> = ({
   if (!isOpen) return null;
 
   const renderGifMedia = (gif: KlipyGifItem) => {
-    const useImgFallback = !gif.mp4Url || Boolean(failedVideos[gif.id]);
-    if (!useImgFallback) {
+    const safeMp4 = sanitizeSafeMediaUrl(gif.mp4Url, {
+      allowDataImage: false,
+      allowDataVideo: true,
+    });
+    const safePosterOrImg = sanitizeSafeMediaUrl(gif.previewUrl || gif.url, {
+      allowDataImage: true,
+      allowDataVideo: false,
+    });
+    const useImgFallback = !safeMp4 || Boolean(failedVideos[gif.id]);
+    if (!useImgFallback && safeMp4) {
       return (
         <video
-          src={gif.mp4Url}
-          poster={gif.previewUrl}
+          src={safeMp4}
+          poster={safePosterOrImg}
           autoPlay
           loop
           muted
@@ -361,9 +370,10 @@ export const KlipyGifPicker: React.FC<KlipyGifPickerProps> = ({
         />
       );
     }
+    if (!safePosterOrImg) return null;
     return (
       <img
-        src={gif.previewUrl || gif.url}
+        src={safePosterOrImg}
         alt={gif.title}
         loading="eager"
         referrerPolicy="no-referrer"

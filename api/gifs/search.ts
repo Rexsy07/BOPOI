@@ -26,7 +26,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     const q = getQueryString(req.query?.q, '').trim();
     const page = Math.max(1, Number(getQueryString(req.query?.page, '1')) || 1);
     const perPage = Math.min(36, Math.max(6, Number(getQueryString(req.query?.per_page, '24')) || 24));
-    const customerId = getQueryString(req.query?.customer_id, 'bopoi_campus_student').slice(0, 64);
+    const customerId = getQueryString(req.query?.customer_id, 'bopoi_social_user').slice(0, 64);
 
     const result = await fetchKlipyCatalog({
       mode: q ? 'search' : 'trending',
@@ -41,12 +41,12 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       result.ok ? 'public, s-maxage=120, stale-while-revalidate=240' : 'no-store'
     );
     res.status(result.status).json(result);
-  } catch (err: any) {
+  } catch {
     res.setHeader('Cache-Control', 'no-store');
     res.status(500).json({
       ok: false,
       configured: Boolean((process.env.KLIPY_API_KEY || '').trim()),
-      error: err?.message || 'Failed to search GIFs',
+      error: 'Failed to search GIFs',
       items: [],
     });
   }

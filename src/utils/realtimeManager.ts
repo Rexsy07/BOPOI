@@ -11,6 +11,14 @@ import {
   fetchSupabaseMessages,
   fetchSupabaseAnswers,
 } from '../lib/supabase.ts';
+import {
+  safeReadJsonArray,
+  safeReadJsonObject,
+  safeWriteJson,
+  safeWriteString,
+  safeRemoveItem,
+  safeReadString,
+} from './safeStorage.ts';
 
 export type ConnectionStatus = 'connected' | 'reconnecting' | 'connecting';
 
@@ -57,21 +65,16 @@ const REAL_DB_CLEANUP_VERSION_KEY = 'bopoi_real_data_only_v4';
 export function purgeLegacyMockStorageOnce(): void {
   if (typeof window === 'undefined') return;
   try {
-    const rawUser = localStorage.getItem('bopoi_user');
+    const rawUser = safeReadString('bopoi_user');
     if (rawUser) {
-      try {
-        const parsed = JSON.parse(rawUser);
-        if (!parsed?.username || parsed.username === 'student' || !parsed.id) {
-          localStorage.removeItem('bopoi_user');
-          localStorage.setItem('bopoi_authenticated', 'false');
-        }
-      } catch {
-        localStorage.removeItem('bopoi_user');
-        localStorage.setItem('bopoi_authenticated', 'false');
+      const parsed = safeReadJsonObject<Record<string, any>>('bopoi_user', {});
+      if (!parsed?.username || parsed.username === 'student' || !parsed.id) {
+        safeRemoveItem('bopoi_user');
+        safeWriteString('bopoi_authenticated', 'false');
       }
     }
 
-    if (localStorage.getItem(REAL_DB_CLEANUP_VERSION_KEY) === 'true') return;
+    if (safeReadString(REAL_DB_CLEANUP_VERSION_KEY) === 'true') return;
     const keysToClear = [
       'bopoi_user',
       'bopoi_accounts',
@@ -90,8 +93,8 @@ export function purgeLegacyMockStorageOnce(): void {
       'bopoi_character_backend_store',
       'bopoi_safety',
     ];
-    keysToClear.forEach((k) => localStorage.removeItem(k));
-    localStorage.setItem(REAL_DB_CLEANUP_VERSION_KEY, 'true');
+    keysToClear.forEach((k) => safeRemoveItem(k));
+    safeWriteString(REAL_DB_CLEANUP_VERSION_KEY, 'true');
   } catch {
     // ignore
   }
@@ -104,16 +107,12 @@ let memoryCharacterStore: Record<string, CharacterBackendRecord> = {};
 
 function loadCharacterStoreFromStorage(): Record<string, CharacterBackendRecord> {
   if (typeof window === 'undefined') return memoryCharacterStore;
-  try {
-    const raw = localStorage.getItem(CHARACTER_BACKEND_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') {
-        memoryCharacterStore = parsed;
-      }
-    }
-  } catch {
-    // ignore
+  const parsed = safeReadJsonObject<Record<string, CharacterBackendRecord>>(
+    CHARACTER_BACKEND_STORAGE_KEY,
+    {}
+  );
+  if (Object.keys(parsed).length > 0) {
+    memoryCharacterStore = parsed;
   }
   return memoryCharacterStore;
 }
@@ -149,11 +148,7 @@ export function syncCharacterToBackendStore(record: {
   memoryCharacterStore = { ...store };
 
   if (typeof window !== 'undefined') {
-    try {
-      localStorage.setItem(CHARACTER_BACKEND_STORAGE_KEY, JSON.stringify(memoryCharacterStore));
-    } catch {
-      // ignore
-    }
+    safeWriteJson(CHARACTER_BACKEND_STORAGE_KEY, memoryCharacterStore);
   }
 
   realtimeManager.publish('CHARACTER_SYNCED', entry);
@@ -376,16 +371,7 @@ export async function fetchSyncedSocialPosts(currentUserId?: string): Promise<So
     const remote = await fetchSupabaseSocialPosts(currentUserId);
     if (remote !== null) return remote;
   }
-  try {
-    const saved = localStorage.getItem('bopoi_social_posts');
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch {
-    // ignore
-  }
-  return [];
+  return safeReadJsonArray<SocialPost>('bopoi_social_posts', []);
 }
 
 export async function fetchSyncedRooms(currentUserId?: string): Promise<CommunityRoom[]> {
@@ -393,16 +379,7 @@ export async function fetchSyncedRooms(currentUserId?: string): Promise<Communit
     const remote = await fetchSupabaseRooms(currentUserId);
     if (remote !== null) return remote;
   }
-  try {
-    const saved = localStorage.getItem('bopoi_rooms');
-    if (saved) {
-      const parsed: CommunityRoom[] = JSON.parse(saved);
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch {
-    // ignore
-  }
-  return [];
+  return safeReadJsonArray<CommunityRoom>('bopoi_rooms', []);
 }
 
 export async function fetchSyncedMessages(currentUserId?: string): Promise<AnonymousMessage[]> {
@@ -410,16 +387,7 @@ export async function fetchSyncedMessages(currentUserId?: string): Promise<Anony
     const remote = await fetchSupabaseMessages(currentUserId);
     if (remote !== null) return remote;
   }
-  try {
-    const saved = localStorage.getItem('bopoi_messages');
-    if (saved) {
-      const parsed: AnonymousMessage[] = JSON.parse(saved);
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch {
-    // ignore
-  }
-  return [];
+  return safeReadJsonArray<AnonymousMessage>('bopoi_messages', []);
 }
 
 export async function fetchSyncedAnswers(): Promise<Record<string, MessageAnswer>> {
@@ -427,14 +395,5 @@ export async function fetchSyncedAnswers(): Promise<Record<string, MessageAnswer
     const remote = await fetchSupabaseAnswers();
     if (remote !== null) return remote;
   }
-  try {
-    const saved = localStorage.getItem('bopoi_answers');
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      if (parsed && typeof parsed === 'object') return parsed;
-    }
-  } catch {
-    // ignore
-  }
-  return {};
+  return safeReadJsonObject<Record<string, MessageAnswer>>('bopoi_answers', {});
 }

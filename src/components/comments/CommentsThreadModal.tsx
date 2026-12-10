@@ -9,6 +9,7 @@ import { ReceiveMessagesIcon, SafetyShieldBadgeIcon } from '../brand/icons/index
 import { VerifiedCreatorBadge } from '../ui/VerifiedCreatorBadge.tsx';
 import { MentionText } from '../ui/MentionText.tsx';
 import { MentionAutocompleteDropdown } from './MentionAutocompleteDropdown.tsx';
+import { sanitizeSafeMediaUrl } from '../../utils/urlSanitizer.ts';
 import {
   buildMentionCandidates,
   useMentionAutocomplete,
@@ -311,45 +312,52 @@ export const CommentsThreadModal: React.FC<CommentsThreadModalProps> = ({
             onSubmit={handlePostComment}
             className="p-3.5 sm:p-4 space-y-2"
           >
-            {pendingGif && (
-              <div className="bg-[#FAF9FC] dark:bg-[#171322] border border-[#EAE6F0] dark:border-[#262036] rounded-2xl p-2 px-3 flex items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  {/\.(mp4|webm)(\?|$)/i.test(pendingGif.mediaUrl) ? (
-                    <video
-                      src={pendingGif.mediaUrl}
-                      autoPlay
-                      loop
-                      muted
-                      playsInline
-                      className="w-10 h-10 rounded-xl object-cover border border-[#EAE6F0] dark:border-[#262036] shrink-0"
-                    />
-                  ) : (
-                    <img
-                      src={pendingGif.mediaUrl}
-                      alt={pendingGif.title}
-                      referrerPolicy="no-referrer"
-                      className="w-10 h-10 rounded-xl object-cover border border-[#EAE6F0] dark:border-[#262036] shrink-0"
-                    />
-                  )}
-                  <div className="min-w-0">
-                    <span className="text-[11px] font-black text-[#5420F5] dark:text-[#B9A4FF] block">
-                      GIF Attached
-                    </span>
-                    <p className="text-[11px] text-[#706B7D] dark:text-[#9E97B3] truncate">
-                      {pendingGif.title || 'Add a caption or tap send'}
-                    </p>
+            {pendingGif && (() => {
+              const safePendingUrl = sanitizeSafeMediaUrl(pendingGif.mediaUrl, {
+                allowDataImage: true,
+                allowDataVideo: true,
+              });
+              if (!safePendingUrl) return null;
+              return (
+                <div className="bg-[#FAF9FC] dark:bg-[#171322] border border-[#EAE6F0] dark:border-[#262036] rounded-2xl p-2 px-3 flex items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {/\.(mp4|webm)(\?|$)/i.test(safePendingUrl) ? (
+                      <video
+                        src={safePendingUrl}
+                        autoPlay
+                        loop
+                        muted
+                        playsInline
+                        className="w-10 h-10 rounded-xl object-cover border border-[#EAE6F0] dark:border-[#262036] shrink-0"
+                      />
+                    ) : (
+                      <img
+                        src={safePendingUrl}
+                        alt={pendingGif.title}
+                        referrerPolicy="no-referrer"
+                        className="w-10 h-10 rounded-xl object-cover border border-[#EAE6F0] dark:border-[#262036] shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <span className="text-[11px] font-black text-[#5420F5] dark:text-[#B9A4FF] block">
+                        GIF Attached
+                      </span>
+                      <p className="text-[11px] text-[#706B7D] dark:text-[#9E97B3] truncate">
+                        {pendingGif.title || 'Add a caption or tap send'}
+                      </p>
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setPendingGif(null)}
+                    className="p-1.5 rounded-full hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[#706B7D] dark:text-[#9E97B3] hover:text-rose-600 cursor-pointer shrink-0"
+                    title="Remove GIF"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setPendingGif(null)}
-                  className="p-1.5 rounded-full hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[#706B7D] dark:text-[#9E97B3] hover:text-rose-600 cursor-pointer shrink-0"
-                  title="Remove GIF"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
+              );
+            })()}
 
             <div className="flex items-center gap-1.5 sm:gap-2">
               <button
@@ -361,8 +369,8 @@ export const CommentsThreadModal: React.FC<CommentsThreadModalProps> = ({
                     ? 'bg-[#5420F5] border-[#5420F5] text-white'
                     : 'bg-[#FAF9FC] dark:bg-[#171322] border-[#EAE6F0] dark:border-[#262036] text-[#5420F5] dark:text-[#8E6BFF] hover:bg-[#F0EBFF] dark:hover:bg-[#231942]'
                 }`}
-                title="Mention a student (@)"
-                aria-label="Mention a student"
+                title="Mention someone (@)"
+                aria-label="Mention someone"
               >
                 <AtSign className="w-4 h-4" />
               </button>
@@ -421,7 +429,7 @@ export const CommentsThreadModal: React.FC<CommentsThreadModalProps> = ({
 
       <KlipyGifPicker
         isOpen={showGifPicker}
-        customerId={user.id || user.username || 'bopoi_student'}
+        customerId={user.id || user.username || 'bopoi_user'}
         onSelect={(gif) => {
           setPendingGif({ mediaUrl: gif.url, title: gif.title });
           setTimeout(() => inputRef.current?.focus(), 40);

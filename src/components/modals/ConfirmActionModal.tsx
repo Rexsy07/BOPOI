@@ -141,7 +141,7 @@ export const ConfirmActionModal: React.FC = () => {
                   </span>
                 )}
                 <span className="text-[10px] font-bold text-[#706B7D] dark:text-[#9E97B3]">
-                  {roomPreview ? 'Campus Group Room' : 'Bopoi Safety Check'}
+                  {roomPreview ? 'Topic Group Room' : 'Bopoi Safety Check'}
                 </span>
               </div>
 
@@ -236,7 +236,7 @@ export const ConfirmActionModal: React.FC = () => {
                   <div className="min-w-0">
                     <p className="text-[11px] font-black text-[#191525] dark:text-[#F4F2FA] flex items-center gap-1">
                       <Shield className="w-3 h-3 text-[#5420F5] dark:text-[#8E6BFF] shrink-0" />
-                      <span>Anonymous Campus Mask</span>
+                      <span>Anonymous Room Mask</span>
                     </p>
                     <p className="text-[11px] text-[#706B7D] dark:text-[#9E97B3] leading-snug mt-0.5">
                       {confirmDialog.description}

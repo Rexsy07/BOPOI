@@ -15,16 +15,16 @@ interface RequiredCustomPersonaModalProps {
 
 const COOL_ALIAS_IDEAS = [
   'MidnightSpecter',
-  'LibraryOracle',
+  'VibeOracle',
   'VelvetBrain',
-  'FacultyPhantom',
-  'CampusCipher',
+  'ShadowPhantom',
+  'LateNightCipher',
   'SecretAlchemist',
-  'Hall3Sleuth',
-  'NeonGossip',
-  'ShadowScholar',
-  'CampusInsider99',
-  'MysticSenior',
+  'PlotTwist99',
+  'NeonBanter',
+  'MidnightLurker',
+  'MainCharacter',
+  'MysticMuse',
   'QuietThinker',
 ];
 
@@ -140,7 +140,7 @@ export const RequiredCustomPersonaModal: React.FC<RequiredCustomPersonaModalProp
           <div className="p-3.5 rounded-2xl bg-[#F0EBFF]/70 dark:bg-[#231A45] border border-[#5420F5]/25 text-[#191525] dark:text-[#F4F2FA] text-xs flex items-start gap-2.5">
             <AlertCircle className="w-4 h-4 text-[#5420F5] dark:text-[#B9A7FF] shrink-0 mt-0.5" />
             <p className="leading-relaxed font-medium">
-              The 10 default anonymous aliases in this room have already been assigned to earlier members. Unlimited students can join—simply choose any mask below and enter your own custom alias to participate!
+              The 10 default anonymous aliases in this room have already been assigned to earlier members. Unlimited people can join—simply choose any mask below and enter your own custom alias to participate!
             </p>
           </div>
 

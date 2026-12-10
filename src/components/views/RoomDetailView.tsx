@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
 import { RoomMessage, RoomAssignedPersona } from '../../types/index.ts';
 import { uploadRoomMediaFile, detectRoomMediaFileType } from '../../lib/supabase.ts';
+import { sanitizeSafeMediaUrl } from '../../utils/urlSanitizer.ts';
 import {
   ChevronLeft,
   Users2,
@@ -475,12 +476,9 @@ export const RoomDetailView: React.FC = () => {
   };
 
   const isCreator = Boolean(
-    (user.id && activeRoom.creatorUserId === user.id) ||
-      (user.displayName && activeRoom.creatorName === user.displayName)
+    user.id && activeRoom.creatorUserId && activeRoom.creatorUserId === user.id
   );
-  const canEditRoomIcon = Boolean(
-    isLoggedIn && (isCreator || !activeRoom.creatorUserId || isAdminUnlocked)
-  );
+  const canEditRoomIcon = Boolean(isLoggedIn && (isCreator || isAdminUnlocked));
 
   const dynamicChatHeight =
     isKeyboardOpen && visualViewportHeight
@@ -917,43 +915,51 @@ export const RoomDetailView: React.FC = () => {
                           </button>
                         )}
 
-                        {msg.mediaUrl && (
-                          <div className="pt-0.5">
-                            {msg.mediaType === 'video' ||
-                            msg.mediaUrl.startsWith('data:video/') ||
-                            /\.(mp4|webm|mov|m4v|ogv)(\?|$)/i.test(msg.mediaUrl) ? (
-                              <div className="rounded-xl overflow-hidden bg-black/95 max-h-72">
-                                <video
-                                  src={msg.mediaUrl}
-                                  controls
-                                  playsInline
-                                  preload="metadata"
-                                  className="w-full max-h-72 object-contain rounded-xl"
+                        {(() => {
+                          const safeMediaUrl = sanitizeSafeMediaUrl(msg.mediaUrl, {
+                            allowDataImage: true,
+                            allowDataVideo: true,
+                            allowRelativeApiMedia: true,
+                          });
+                          if (!safeMediaUrl) return null;
+                          return (
+                            <div className="pt-0.5">
+                              {msg.mediaType === 'video' ||
+                              safeMediaUrl.startsWith('data:video/') ||
+                              /\.(mp4|webm|mov|m4v|ogv)(\?|$)/i.test(safeMediaUrl) ? (
+                                <div className="rounded-xl overflow-hidden bg-black/95 max-h-72">
+                                  <video
+                                    src={safeMediaUrl}
+                                    controls
+                                    playsInline
+                                    preload="metadata"
+                                    className="w-full max-h-72 object-contain rounded-xl"
+                                  />
+                                </div>
+                              ) : msg.mediaType === 'gif' ? (
+                                <GifPreviewMedia
+                                  url={safeMediaUrl}
+                                  alt={msg.text || 'Room GIF'}
+                                  onClick={() => setLightboxImageUrl(safeMediaUrl)}
                                 />
-                              </div>
-                            ) : msg.mediaType === 'gif' ? (
-                              <GifPreviewMedia
-                                url={msg.mediaUrl}
-                                alt={msg.text || 'Room GIF'}
-                                onClick={() => setLightboxImageUrl(msg.mediaUrl || null)}
-                              />
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setLightboxImageUrl(msg.mediaUrl || null)}
-                                className="block w-full rounded-xl overflow-hidden bg-black/5 cursor-pointer focus:outline-none"
-                                title="View full image"
-                              >
-                                <img
-                                  src={msg.mediaUrl}
-                                  alt={msg.text || 'Room photo'}
-                                  loading="lazy"
-                                  className="w-full max-h-72 object-cover"
-                                />
-                              </button>
-                            )}
-                          </div>
-                        )}
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setLightboxImageUrl(safeMediaUrl)}
+                                  className="block w-full rounded-xl overflow-hidden bg-black/5 cursor-pointer focus:outline-none"
+                                  title="View full image"
+                                >
+                                  <img
+                                    src={safeMediaUrl}
+                                    alt={msg.text || 'Room photo'}
+                                    loading="lazy"
+                                    className="w-full max-h-72 object-cover"
+                                  />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()}
 
                         {msg.text && (
                           <p className="text-[13.5px] leading-[1.45] select-text whitespace-pre-wrap break-words">
@@ -1217,53 +1223,60 @@ export const RoomDetailView: React.FC = () => {
                     <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                     <span>Uploading media...</span>
                   </div>
-                ) : pendingMedia ? (
-                  <>
-                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                      {pendingMedia.mediaType === 'video' ? (
-                        <div className="w-11 h-11 rounded-xl bg-slate-900 overflow-hidden shrink-0 relative flex items-center justify-center">
-                          <video
-                            src={pendingMedia.mediaUrl}
-                            muted
-                            playsInline
-                            className="w-full h-full object-cover"
+                ) : pendingMedia ? (() => {
+                  const safePendingMediaUrl = sanitizeSafeMediaUrl(pendingMedia.mediaUrl, {
+                    allowDataImage: true,
+                    allowDataVideo: true,
+                    allowRelativeApiMedia: true,
+                  });
+                  return (
+                    <>
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        {safePendingMediaUrl && pendingMedia.mediaType === 'video' ? (
+                          <div className="w-11 h-11 rounded-xl bg-slate-900 overflow-hidden shrink-0 relative flex items-center justify-center">
+                            <video
+                              src={safePendingMediaUrl}
+                              muted
+                              playsInline
+                              className="w-full h-full object-cover"
+                            />
+                            <span className="absolute inset-0 bg-black/30 flex items-center justify-center">
+                              <Film className="w-4 h-4 text-white" />
+                            </span>
+                          </div>
+                        ) : safePendingMediaUrl ? (
+                          <img
+                            src={safePendingMediaUrl}
+                            alt="Upload preview"
+                            referrerPolicy="no-referrer"
+                            className="w-11 h-11 rounded-xl object-cover shrink-0"
                           />
-                          <span className="absolute inset-0 bg-black/30 flex items-center justify-center">
-                            <Film className="w-4 h-4 text-white" />
-                          </span>
+                        ) : null}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-[#191525] dark:text-[#F4F2FA] truncate">
+                            {pendingMedia.mediaType === 'video'
+                              ? 'Video attached'
+                              : pendingMedia.mediaType === 'gif'
+                              ? 'GIF attached'
+                              : 'Photo attached'}
+                          </p>
+                          <p className="text-[11px] text-[#706B7D] dark:text-[#9E97B3] truncate">
+                            Add a message or send
+                          </p>
                         </div>
-                      ) : (
-                        <img
-                          src={pendingMedia.mediaUrl}
-                          alt="Upload preview"
-                          referrerPolicy="no-referrer"
-                          className="w-11 h-11 rounded-xl object-cover shrink-0"
-                        />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-bold text-[#191525] dark:text-[#F4F2FA] truncate">
-                          {pendingMedia.mediaType === 'video'
-                            ? 'Video attached'
-                            : pendingMedia.mediaType === 'gif'
-                            ? 'GIF attached'
-                            : 'Photo attached'}
-                        </p>
-                        <p className="text-[11px] text-[#706B7D] dark:text-[#9E97B3] truncate">
-                          Add a message or send
-                        </p>
                       </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setPendingMedia(null)}
-                      className="min-w-[36px] min-h-[36px] rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#706B7D] dark:text-[#9E97B3] hover:text-rose-600 transition-colors cursor-pointer shrink-0 flex items-center justify-center"
-                      title="Remove attachment"
-                      aria-label="Remove attachment"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </>
-                ) : null}
+                      <button
+                        type="button"
+                        onClick={() => setPendingMedia(null)}
+                        className="min-w-[36px] min-h-[36px] rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-[#706B7D] dark:text-[#9E97B3] hover:text-rose-600 transition-colors cursor-pointer shrink-0 flex items-center justify-center"
+                        title="Remove attachment"
+                        aria-label="Remove attachment"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </>
+                  );
+                })() : null}
               </div>
             )}
 
@@ -1285,7 +1298,7 @@ export const RoomDetailView: React.FC = () => {
                 <input
                   ref={mediaInputRef}
                   type="file"
-                  accept="image/*,video/*,.mp4,.webm,.mov,.m4v,.heic,.heif"
+                  accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v"
                   className="hidden"
                   onChange={(e) => handleMediaFileSelected(e.target.files?.[0])}
                 />
@@ -1496,7 +1509,7 @@ export const RoomDetailView: React.FC = () => {
                       (a) =>
                         !a.isCustom &&
                         (a.maskId === preset.id ||
-                          a.alias.toLowerCase() === preset.name.toLowerCase())
+                          (a.alias || '').toLowerCase() === preset.name.toLowerCase())
                     );
                     const isCurrentUser = assignedUser?.userId === user.id;
 
@@ -1607,28 +1620,36 @@ export const RoomDetailView: React.FC = () => {
       />
 
       {/* Fullscreen Image Lightbox Modal */}
-      {lightboxImageUrl && (
-        <div
-          onClick={() => setLightboxImageUrl(null)}
-          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
-        >
-          <button
-            type="button"
+      {(() => {
+        const safeLightboxUrl = sanitizeSafeMediaUrl(lightboxImageUrl, {
+          allowDataImage: true,
+          allowDataVideo: false,
+          allowRelativeApiMedia: true,
+        });
+        if (!safeLightboxUrl) return null;
+        return (
+          <div
             onClick={() => setLightboxImageUrl(null)}
-            className="absolute top-4 right-4 min-w-[44px] min-h-[44px] rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer transition-colors"
-            title="Close image preview"
-            aria-label="Close image preview"
+            className="fixed inset-0 z-50 bg-black/90 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
           >
-            <X className="w-5 h-5" />
-          </button>
-          <img
-            src={lightboxImageUrl}
-            alt="Room full view"
-            onClick={(e) => e.stopPropagation()}
-            className="max-w-full max-h-[88vh] object-contain rounded-2xl shadow-2xl"
-          />
-        </div>
-      )}
+            <button
+              type="button"
+              onClick={() => setLightboxImageUrl(null)}
+              className="absolute top-4 right-4 min-w-[44px] min-h-[44px] rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center cursor-pointer transition-colors"
+              title="Close image preview"
+              aria-label="Close image preview"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <img
+              src={safeLightboxUrl}
+              alt="Room full view"
+              onClick={(e) => e.stopPropagation()}
+              className="max-w-full max-h-[88vh] object-contain rounded-2xl shadow-2xl"
+            />
+          </div>
+        );
+      })()}
     </div>
   );
 };

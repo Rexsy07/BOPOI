@@ -17,8 +17,8 @@ const ICEBREAKER_PROMPTS = [
   'Drop an honest take about me',
   'What is one thing you admire about me?',
   'Drop an anonymous confession or question',
-  'Where did we first cross paths on campus?',
-  'Do you think we would survive a group project together?',
+  'How did we first cross paths?',
+  'What is one hot take we would debate for hours?',
 ];
 
 export const PublicAskView: React.FC = () => {
@@ -40,7 +40,6 @@ export const PublicAskView: React.FC = () => {
     'displayName' in recipient ? recipient.displayName : recipient.name;
   const recipientUsername = recipient.username;
   const recipientAvatar = recipient.avatarUrl;
-  const recipientCampus = recipient.campus || 'University of Lagos';
   const recipientLinkActive =
     'linkActive' in recipient ? recipient.linkActive : true;
   const recipientPrompt =
@@ -149,9 +148,7 @@ export const PublicAskView: React.FC = () => {
 
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-bold text-[#FFC928] inline-flex items-center gap-1.5 truncate max-w-full">
-                    <span className="truncate">
-                      @{recipientUsername} · {recipientCampus}
-                    </span>
+                    <span className="truncate">@{recipientUsername}</span>
                     <VerifiedCreatorBadge
                       isVerified={Boolean((recipient as any).isVerified || (recipient as any).isCreator)}
                       username={recipientUsername}
@@ -186,7 +183,7 @@ export const PublicAskView: React.FC = () => {
                   {recipientDisplayName}&apos;s link is taking a break
                 </h3>
                 <p className="text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
-                  This student has temporarily paused incoming anonymous messages. Check back later!
+                  This user has temporarily paused incoming anonymous messages. Check back later!
                 </p>
               </div>
             ) : (
@@ -332,7 +329,7 @@ export const PublicAskView: React.FC = () => {
           ) : (
             <>
               <p className="text-xs font-bold text-[#706B7D] dark:text-[#9E97B3]">
-                Want classmates to send you anonymous messages too?
+                Want friends to send you anonymous messages too?
               </p>
               <button
                 type="button"

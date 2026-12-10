@@ -2,7 +2,29 @@ import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
 
+const RELOAD_COOLDOWN_KEY = 'bopoi_chunk_reload_at';
+
+function triggerGuardedReloadOnce(): boolean {
+  try {
+    const last = Number(sessionStorage.getItem(RELOAD_COOLDOWN_KEY) || '0');
+    const now = Date.now();
+    if (now - last > 15000) {
+      sessionStorage.setItem(RELOAD_COOLDOWN_KEY, String(now));
+      window.location.reload();
+      return true;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return false;
+}
+
 if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    triggerGuardedReloadOnce();
+  });
+
   window.addEventListener(
     'unhandledrejection',
     (event) => {
@@ -14,6 +36,17 @@ if (typeof window !== 'undefined') {
       ) {
         event.preventDefault();
         event.stopImmediatePropagation();
+        return;
+      }
+
+      const lower = msg.toLowerCase();
+      if (
+        lower.includes('dynamically imported module') ||
+        lower.includes('loading chunk') ||
+        lower.includes('chunkloaderror')
+      ) {
+        event.preventDefault();
+        triggerGuardedReloadOnce();
       }
     },
     true

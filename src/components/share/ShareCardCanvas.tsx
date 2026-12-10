@@ -65,7 +65,7 @@ export const CARD_THEMES: CardThemeConfig[] = [
   },
   {
     id: 'emerald',
-    name: 'Campus Emerald',
+    name: 'Electric Emerald',
     bgGradient: 'bg-gradient-to-b from-[#064E3B] via-[#047857] to-[#0D9488]',
     canvasColors: ['#064E3B', '#047857', '#0D9488'],
     accentColor: '#047857',
@@ -124,12 +124,37 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
   const activeTheme =
     CARD_THEMES.find((t) => t.id === selectedThemeId) || CARD_THEMES[0];
 
+  const addRoundedRectPath = (
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    radius: number
+  ) => {
+    const r = Math.max(0, Math.min(radius, Math.abs(width) / 2, Math.abs(height) / 2));
+    if (typeof (ctx as any).roundRect === 'function') {
+      (ctx as any).roundRect(x, y, width, height, r);
+      return;
+    }
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + width - r, y);
+    ctx.arcTo(x + width, y, x + width, y + r, r);
+    ctx.lineTo(x + width, y + height - r);
+    ctx.arcTo(x + width, y + height, x + width - r, y + height, r);
+    ctx.lineTo(x + r, y + height);
+    ctx.arcTo(x, y + height, x, y + height - r, r);
+    ctx.lineTo(x, y + r);
+    ctx.arcTo(x, y, x + r, y, r);
+    ctx.closePath();
+  };
+
   // Official Bopoi Photo Logo renderer for Canvas 2D
   const drawBopoiLogo = (ctx: CanvasRenderingContext2D, x: number, y: number, size: number) => {
     if (logoImgRef.current && logoImgRef.current.complete) {
       ctx.save();
       ctx.beginPath();
-      ctx.roundRect(x, y, size, size, size * 0.25);
+      addRoundedRectPath(ctx, x, y, size, size, size * 0.25);
       ctx.clip();
       ctx.drawImage(logoImgRef.current, x, y, size, size);
       ctx.restore();
@@ -148,7 +173,7 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
     boxGrad.addColorStop(1, '#350EB9');
     ctx.fillStyle = boxGrad;
     ctx.beginPath();
-    ctx.roundRect(0, 0, 100, 100, 26);
+    addRoundedRectPath(ctx, 0, 0, 100, 100, 26);
     ctx.fill();
 
     // Warm shoulder crescent
@@ -164,7 +189,7 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
     // White 'b' stem and loop
     ctx.fillStyle = '#FFFFFF';
     ctx.beginPath();
-    ctx.roundRect(14, 10, 18, 54, 9);
+    addRoundedRectPath(ctx, 14, 10, 18, 54, 9);
     ctx.fill();
     ctx.beginPath();
     ctx.arc(52, 58, 32, 0, Math.PI * 2);
@@ -190,8 +215,10 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
     // Two white eyes
     ctx.fillStyle = '#FFFFFF';
     ctx.beginPath();
-    ctx.roundRect(43, 52, 6, 12, 3);
-    ctx.roundRect(55, 52, 6, 12, 3);
+    addRoundedRectPath(ctx, 43, 52, 6, 12, 3);
+    ctx.fill();
+    ctx.beginPath();
+    addRoundedRectPath(ctx, 55, 52, 6, 12, 3);
     ctx.fill();
 
     // Two angled yellow energy pill ticks matching official logo
@@ -200,7 +227,7 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
     ctx.translate(35, 12);
     ctx.rotate((22 * Math.PI) / 180);
     ctx.beginPath();
-    ctx.roundRect(-3, -7, 6, 14, 3);
+    addRoundedRectPath(ctx, -3, -7, 6, 14, 3);
     ctx.fill();
     ctx.restore();
 
@@ -208,7 +235,7 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
     ctx.translate(43, 18);
     ctx.rotate((50 * Math.PI) / 180);
     ctx.beginPath();
-    ctx.roundRect(-2.5, -5, 5, 10, 2.5);
+    addRoundedRectPath(ctx, -2.5, -5, 5, 10, 2.5);
     ctx.fill();
     ctx.restore();
 
@@ -241,7 +268,7 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
     ctx.arc(x + 10, y + 7, 7, Math.PI, 0);
     ctx.stroke();
     ctx.beginPath();
-    ctx.roundRect(x, y + 8, 20, 16, 4);
+    addRoundedRectPath(ctx, x, y + 8, 20, 16, 4);
     ctx.fill();
     ctx.restore();
   };
@@ -252,7 +279,7 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
     maxWidth: number,
     maxLines: number
   ): string[] => {
-    const paragraphs = text.split('\n');
+    const paragraphs = String(text || '').split('\n');
     const lines: string[] = [];
 
     for (const paragraph of paragraphs) {
@@ -325,7 +352,7 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.roundRect(810, 88, 180, 52, 26);
+    addRoundedRectPath(ctx, 810, 88, 180, 52, 26);
     ctx.fill();
     ctx.stroke();
 
@@ -347,7 +374,7 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
     ctx.shadowOffsetY = 24;
     ctx.fillStyle = '#FFFFFF';
     ctx.beginPath();
-    ctx.roundRect(cardX, cardY, cardW, cardH, cardR);
+    addRoundedRectPath(ctx, cardX, cardY, cardW, cardH, cardR);
     ctx.fill();
     ctx.restore();
 
@@ -356,7 +383,7 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
     ctx.strokeStyle = 'rgba(0, 0, 0, 0.06)';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(cardX, cardY, cardW, cardH, cardR);
+    addRoundedRectPath(ctx, cardX, cardY, cardW, cardH, cardR);
     ctx.stroke();
     ctx.restore();
 
@@ -421,7 +448,7 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
         ctx.strokeStyle = '#E2E8F0';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.roundRect(rxX, rxY, pillW, pillH, 21);
+        addRoundedRectPath(ctx, rxX, rxY, pillW, pillH, 21);
         ctx.fill();
         ctx.stroke();
 
@@ -501,6 +528,7 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
     setIsExporting(true);
     try {
       const dataUrl = await getRenderedImageDataUrl();
+      if (!dataUrl) return;
       const link = document.createElement('a');
       link.download = `bopoi_${authorUsername}_story_card.png`;
       link.href = dataUrl;
@@ -510,6 +538,7 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
       if (onShareComplete) onShareComplete();
     } catch {
       const fallbackUrl = generateCanvasFallback();
+      if (!fallbackUrl) return;
       const link = document.createElement('a');
       link.download = `bopoi_${authorUsername}_story_card.png`;
       link.href = fallbackUrl;
@@ -526,6 +555,7 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
     setIsExporting(true);
     try {
       const dataUrl = await getRenderedImageDataUrl();
+      if (!dataUrl) return;
       if (navigator.clipboard && window.ClipboardItem) {
         try {
           const res = await fetch(dataUrl);

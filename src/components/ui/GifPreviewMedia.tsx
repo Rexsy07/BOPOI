@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { sanitizeSafeMediaUrl, sanitizeSafeExternalUrl } from '../../utils/urlSanitizer.ts';
 
 interface GifPreviewMediaProps {
   url: string;
@@ -21,7 +22,13 @@ export const GifPreviewMedia: React.FC<GifPreviewMediaProps> = ({
     setHasError(false);
   }, [url]);
 
-  const cleanUrl = (url || '').trim();
+  const cleanUrl =
+    sanitizeSafeMediaUrl(url, {
+      allowDataImage: true,
+      allowDataVideo: true,
+      allowRelativeApiMedia: true,
+    }) || '';
+  const externalHref = sanitizeSafeExternalUrl(cleanUrl);
   const isMp4 = /\.(mp4|webm)(\?|$)/i.test(cleanUrl);
 
   if (!cleanUrl) return null;
@@ -42,18 +49,27 @@ export const GifPreviewMedia: React.FC<GifPreviewMediaProps> = ({
       )}
 
       {hasError ? (
-        <a
-          href={cleanUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={(e) => e.stopPropagation()}
-          className="flex flex-col items-center justify-center gap-1 px-4 py-6 text-center text-xs text-[#706B7D] dark:text-[#9E97B3] hover:text-[#5420F5] dark:hover:text-[#B9A4FF]"
-        >
-          <span className="px-2 py-0.5 rounded-md bg-[#F0EBFF] dark:bg-[#231A45] text-[#5420F5] dark:text-[#B9A4FF] text-[10px] font-black uppercase tracking-wider">
-            GIF
-          </span>
-          <span className="font-semibold">Tap to view GIF</span>
-        </a>
+        externalHref ? (
+          <a
+            href={externalHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="flex flex-col items-center justify-center gap-1 px-4 py-6 text-center text-xs text-[#706B7D] dark:text-[#9E97B3] hover:text-[#5420F5] dark:hover:text-[#B9A4FF]"
+          >
+            <span className="px-2 py-0.5 rounded-md bg-[#F0EBFF] dark:bg-[#231A45] text-[#5420F5] dark:text-[#B9A4FF] text-[10px] font-black uppercase tracking-wider">
+              GIF
+            </span>
+            <span className="font-semibold">Tap to view GIF</span>
+          </a>
+        ) : (
+          <div className="flex flex-col items-center justify-center gap-1 px-4 py-6 text-center text-xs text-[#706B7D] dark:text-[#9E97B3]">
+            <span className="px-2 py-0.5 rounded-md bg-[#F0EBFF] dark:bg-[#231A45] text-[#5420F5] dark:text-[#B9A4FF] text-[10px] font-black uppercase tracking-wider">
+              GIF
+            </span>
+            <span className="font-semibold">GIF unavailable</span>
+          </div>
+        )
       ) : isMp4 ? (
         <video
           src={cleanUrl}

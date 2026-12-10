@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -14,6 +14,7 @@ import {
   ChevronRight,
   Search,
   MapPin,
+  MailCheck,
 } from 'lucide-react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
 import { UserProfile } from '../../types/index.ts';
@@ -106,7 +107,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
       return;
     }
 
-    const existsLocally = accounts.some((a) => a.username.toLowerCase() === clean);
+    const existsLocally = accounts.some((a) => (a.username || '').toLowerCase() === clean);
     if (existsLocally) {
       setUsernameStatus('taken');
       return;
@@ -122,9 +123,9 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
             .from('profiles')
             .select('id')
             .ilike('username', clean)
-            .maybeSingle();
+            .limit(1);
           if (cancelled) return;
-          if (data) {
+          if (Array.isArray(data) && data.length > 0) {
             setUsernameStatus('taken');
             return;
           }
@@ -148,12 +149,33 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
   const [loginStage, setLoginStage] = useState<'idle' | 'verifying' | 'confirmed'>('idle');
   const [confirmedLoginUser, setConfirmedLoginUser] = useState<UserProfile | null>(null);
   const [signupStage, setSignupStage] = useState<'idle' | 'verifying' | 'confirmed'>('idle');
 
   const [confirmedSignupUser, setConfirmedSignupUser] = useState<UserProfile | null>(null);
   const [signupError, setSignupError] = useState<string | null>(null);
+
+  const isMountedRef = useRef(true);
+  const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingCommitRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (commitTimerRef.current) {
+        clearTimeout(commitTimerRef.current);
+        commitTimerRef.current = null;
+      }
+      if (pendingCommitRef.current) {
+        const flushCommit = pendingCommitRef.current;
+        pendingCommitRef.current = null;
+        flushCommit();
+      }
+    };
+  }, []);
 
   const handleRandomizeCharacter = () => {
     const next = serializeCharacterConfig(randomizeCharacterConfig());
@@ -164,6 +186,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
     e.preventDefault();
     if (loading || signupStage !== 'idle') return;
     setSignupError(null);
+    setLoginNotice(null);
     const cleanName = displayName.trim();
     const cleanUser = username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
     if (!cleanName || !cleanUser) {
@@ -199,82 +222,157 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
     setLoading(true);
     setSignupStage('verifying');
 
-    const [res] = await Promise.all([
-      registerAccount(
-        {
-          displayName: cleanName,
-          username: cleanUser,
-          email: email.trim() || `${cleanUser}@bopoi.edu.ng`,
-          password,
-          campus: campus.trim(),
-          avatarUrl: characterUri,
-          selectedTags,
-        },
-        { deferCommit: true }
-      ),
-      new Promise((resolve) => setTimeout(resolve, 520)),
-    ]);
+    try {
+      const cleanEmail = email.trim() || `${cleanUser}@bopoi.edu.ng`;
+      const [res] = await Promise.all([
+        registerAccount(
+          {
+            displayName: cleanName,
+            username: cleanUser,
+            email: cleanEmail,
+            password,
+            campus: campus.trim(),
+            avatarUrl: characterUri,
+            selectedTags,
+          },
+          { deferCommit: true }
+        ),
+        new Promise((resolve) => setTimeout(resolve, 420)),
+      ]);
 
-    if (!res.success) {
+      if (!isMountedRef.current) {
+        if (res.success && res.commit) {
+          res.commit();
+        }
+        return;
+      }
+
+      if (res.requiresEmailConfirmation) {
+        setLoading(false);
+        setSignupStage('idle');
+        setLoginIdentifier(cleanEmail);
+        setLoginPassword('');
+        setLoginError(null);
+        setLoginNotice(
+          res.error ||
+            `We sent a confirmation link to ${cleanEmail}. Verify your email first, then log in below.`
+        );
+        setAuthMode('login');
+        showToast('Check your email to confirm your account before logging in.', 'info');
+        return;
+      }
+
+      if (!res.success) {
+        setLoading(false);
+        setSignupStage('idle');
+        const errText = res.error || 'Unable to create account. Please check your details.';
+        setSignupError(errText);
+        showToast(errText, 'error');
+        return;
+      }
+
+      if (res.user) {
+        setConfirmedSignupUser(res.user);
+      }
+      setSignupStage('confirmed');
+
+      const commitFn = () => {
+        if (isMountedRef.current) {
+          setLoading(false);
+        }
+        if (res.commit) {
+          res.commit();
+        } else {
+          setActiveView('onboarding');
+        }
+      };
+      pendingCommitRef.current = commitFn;
+
+      commitTimerRef.current = setTimeout(() => {
+        commitTimerRef.current = null;
+        if (pendingCommitRef.current) {
+          const fn = pendingCommitRef.current;
+          pendingCommitRef.current = null;
+          fn();
+        }
+      }, 600);
+    } catch (err) {
+      if (!isMountedRef.current) return;
       setLoading(false);
       setSignupStage('idle');
-      const errText = res.error || 'Unable to create account. Please check your details.';
+      const errText =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to create account right now. Please try again.';
       setSignupError(errText);
       showToast(errText, 'error');
-      return;
     }
-
-    if (res.user) {
-      setConfirmedSignupUser(res.user);
-    }
-    setSignupStage('confirmed');
-
-    setTimeout(() => {
-      setLoading(false);
-      if (res.commit) {
-        res.commit();
-      } else {
-        setActiveView('onboarding');
-      }
-    }, 620);
   };
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loginStage !== 'idle') return;
     setLoginError(null);
+    setLoginNotice(null);
     setLoginStage('verifying');
 
-    const [res] = await Promise.all([
-      loginAccount(loginIdentifier, loginPassword, { deferCommit: true }),
-      new Promise((resolve) => setTimeout(resolve, 520)),
-    ]);
+    try {
+      const [res] = await Promise.all([
+        loginAccount(loginIdentifier, loginPassword, { deferCommit: true }),
+        new Promise((resolve) => setTimeout(resolve, 420)),
+      ]);
 
-    if (!res.success) {
-      setLoginStage('idle');
-      setLoginError(res.error || 'Unable to sign in. Please check your credentials.');
-      return;
-    }
-
-    if (res.user) {
-      setConfirmedLoginUser(res.user);
-    }
-    setLoginStage('confirmed');
-
-    setTimeout(() => {
-      if (res.commit) {
-        res.commit();
-      } else {
-        setActiveView(defaultLoginView);
+      if (!isMountedRef.current) {
+        if (res.success && res.commit) {
+          res.commit();
+        }
+        return;
       }
-    }, 650);
+
+      if (!res.success) {
+        setLoginStage('idle');
+        setLoginError(res.error || 'Unable to sign in. Please check your credentials.');
+        return;
+      }
+
+      if (res.user) {
+        setConfirmedLoginUser(res.user);
+      }
+      setLoginStage('confirmed');
+
+      const commitFn = () => {
+        if (res.commit) {
+          res.commit();
+        } else {
+          setActiveView(defaultLoginView);
+        }
+      };
+      pendingCommitRef.current = commitFn;
+
+      commitTimerRef.current = setTimeout(() => {
+        commitTimerRef.current = null;
+        if (pendingCommitRef.current) {
+          const fn = pendingCommitRef.current;
+          pendingCommitRef.current = null;
+          fn();
+        }
+      }, 620);
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setLoginStage('idle');
+      setLoginError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to sign in right now. Please try again.'
+      );
+    }
   };
 
   const filteredCampuses = CAMPUS_OPTIONS.filter(
     (u) =>
       !campusSearchQuery.trim() ||
-      u.name.toLowerCase().includes(campusSearchQuery.trim().toLowerCase()) ||
-      u.location.toLowerCase().includes(campusSearchQuery.trim().toLowerCase())
+      (u.name || '').toLowerCase().includes(campusSearchQuery.trim().toLowerCase()) ||
+      (u.location || '').toLowerCase().includes(campusSearchQuery.trim().toLowerCase())
   );
 
   // Dedicated University Picker Page when user taps the university field during sign up
@@ -983,6 +1081,15 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
                   </button>
                 </div>
               </div>
+
+              {loginNotice && (
+                <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-200 text-xs font-bold flex items-start gap-2.5 animate-in fade-in slide-in-from-top-1 duration-200">
+                  <span className="w-5 h-5 rounded-full bg-amber-500 text-white flex items-center justify-center shrink-0 mt-0.5">
+                    <MailCheck className="w-3 h-3" />
+                  </span>
+                  <span>{loginNotice}</span>
+                </div>
+              )}
 
               {loginError && (
                 <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-2 animate-in fade-in slide-in-from-top-1 duration-200">

@@ -35,7 +35,7 @@ as $$
 declare
   v_result jsonb;
 begin
-  if p_sender_token is null or char_length(trim(p_sender_token)) < 4 then
+  if p_sender_token is null or char_length(trim(p_sender_token)) < 20 then
     return '[]'::jsonb;
   end if;
 
@@ -240,12 +240,24 @@ end;
 $$;
 
 -- ============================================================================
--- 3. COMPLETE STORAGE UPDATE & DELETE POLICIES (AVATARS & SHARE CARDS)
+-- 3. COMPLETE STORAGE INSERT, UPDATE & DELETE POLICIES (AVATARS & SHARE CARDS)
 -- ============================================================================
+drop policy if exists "Users can upload avatars, room icons, and share cards" on storage.objects;
+create policy "Users can upload avatars, room icons, and share cards"
+  on storage.objects for insert
+  with check (
+    bucket_id in ('avatars', 'share-cards')
+    and auth.uid() is not null
+    and owner = auth.uid()
+    and lower(storage.extension(name)) = any (array['jpg', 'jpeg', 'png', 'webp', 'gif'])
+  );
+
+drop policy if exists "Users can update avatars, room icons, and share cards" on storage.objects;
 drop policy if exists "Users can update own uploaded files" on storage.objects;
 create policy "Users can update own uploaded files"
   on storage.objects for update
-  using (bucket_id in ('avatars', 'share-cards') and auth.uid() = owner);
+  using (bucket_id in ('avatars', 'share-cards') and auth.uid() = owner)
+  with check (bucket_id in ('avatars', 'share-cards') and auth.uid() = owner);
 
 drop policy if exists "Users can delete own uploaded files" on storage.objects;
 create policy "Users can delete own uploaded files"

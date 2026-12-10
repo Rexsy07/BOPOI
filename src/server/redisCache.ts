@@ -199,6 +199,10 @@ export function getPostEmbeddingCacheKey(postId: string): string {
   return `vec:post768:${postId}`;
 }
 
+export function getPostAiMetaCacheKey(postId: string): string {
+  return `ai:postmeta:${postId}`;
+}
+
 export function getUserEmbeddingCacheKey(userId: string): string {
   return `vec:user768:${userId}`;
 }

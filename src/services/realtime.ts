@@ -352,9 +352,19 @@ export function initRealtimeSubscriptions(
   const connect = () => {
     if (disposed || !supabase) return;
 
-    if (activeStreamChannel) {
-      supabase.removeChannel(activeStreamChannel);
-      activeStreamChannel = null;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+
+    const previousChannel = activeStreamChannel;
+    activeStreamChannel = null;
+    if (previousChannel) {
+      try {
+        supabase.removeChannel(previousChannel);
+      } catch {
+        // ignore stale channel removal errors
+      }
     }
 
     const channel = supabase
@@ -555,11 +565,18 @@ export function initRealtimeSubscriptions(
       );
     }
 
+    activeStreamChannel = channel;
+
     channel.subscribe((status) => {
-      if (disposed) return;
+      // Ignore events from stale/replaced channels so removeChannel() never triggers a CLOSED reconnect storm
+      if (disposed || activeStreamChannel !== channel) return;
       handlers.onStatusChange?.(status);
 
       if (status === 'SUBSCRIBED') {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
         const wasReconnect = hasEverSubscribed;
         hasEverSubscribed = true;
         retryAttempt = 0;
@@ -571,16 +588,18 @@ export function initRealtimeSubscriptions(
         status === 'TIMED_OUT' ||
         status === 'CLOSED'
       ) {
-        if (reconnectTimer) clearTimeout(reconnectTimer);
-        const delayMs = Math.min(8000, 1200 * Math.pow(1.6, retryAttempt));
-        retryAttempt += 1;
+        if (reconnectTimer) return;
+        const baseDelay = Math.min(30000, 2500 * Math.pow(1.6, retryAttempt));
+        const jitter = Math.floor(Math.random() * 600);
+        retryAttempt = Math.min(retryAttempt + 1, 8);
         reconnectTimer = setTimeout(() => {
-          if (!disposed) connect();
-        }, delayMs);
+          reconnectTimer = null;
+          if (!disposed && activeStreamChannel === channel) {
+            connect();
+          }
+        }, baseDelay + jitter);
       }
     });
-
-    activeStreamChannel = channel;
   };
 
   connect();
@@ -591,9 +610,14 @@ export function initRealtimeSubscriptions(
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
-    if (activeStreamChannel && supabase) {
-      supabase.removeChannel(activeStreamChannel);
-      activeStreamChannel = null;
+    const ch = activeStreamChannel;
+    activeStreamChannel = null;
+    if (ch && supabase) {
+      try {
+        supabase.removeChannel(ch);
+      } catch {
+        // ignore
+      }
     }
   };
 }

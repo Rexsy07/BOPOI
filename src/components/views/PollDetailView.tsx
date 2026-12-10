@@ -49,7 +49,7 @@ export const PollDetailView: React.FC = () => {
   const verifiedUsernameSet = useMemo(() => {
     const set = new Set<string>();
     for (const u of accounts || []) {
-      if (u.isVerified || u.isCreator) set.add(u.username.toLowerCase());
+      if ((u.isVerified || u.isCreator) && u.username) set.add(u.username.toLowerCase());
     }
     return set;
   }, [accounts]);
@@ -161,7 +161,7 @@ export const PollDetailView: React.FC = () => {
                 targetType: 'social_post',
                 targetId: post.id,
                 targetLabel: 'poll',
-                targetPreview: (post.title || post.content).slice(0, 140),
+                targetPreview: (post.title || post.content || '').slice(0, 140),
               })
             }
             className="min-w-[44px] min-h-[44px] sm:min-w-[38px] sm:min-h-[38px] rounded-full hover:bg-amber-50 dark:hover:bg-amber-950/30 text-[#706B7D] dark:text-[#9E97B3] hover:text-amber-600 dark:hover:text-amber-400 transition-colors cursor-pointer flex items-center justify-center"

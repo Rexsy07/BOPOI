@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Settings,
   Copy,
@@ -140,13 +140,21 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ initialTab = 'posts' }
   const [supportMessage, setSupportMessage] = useState('');
   const [saveProfileStage, setSaveProfileStage] = useState<'idle' | 'saving' | 'confirmed'>('idle');
   const [supportStage, setSupportStage] = useState<'idle' | 'sending' | 'confirmed'>('idle');
+  const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  useEffect(() => {
+    return () => {
+      timersRef.current.forEach((t) => clearTimeout(t));
+      timersRef.current = [];
+    };
+  }, []);
 
   const pendingTicketsCount = userModerationReports.filter((r) => r.status === 'pending').length;
 
   const verifiedUsernameSet = useMemo(() => {
     const set = new Set<string>();
     for (const u of accounts || []) {
-      if (u.isVerified || u.isCreator) {
+      if ((u.isVerified || u.isCreator) && u.username) {
         set.add(u.username.toLowerCase());
       }
     }
@@ -205,11 +213,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ initialTab = 'posts' }
   }
 
   // 1. User's Own Posts
+  const myUsernameLower = (user.username || '').toLowerCase();
+  const myDisplayNameLower = (user.displayName || '').toLowerCase();
   const myPosts = socialPosts.filter(
     (p) =>
-      p.authorUserId === user.id ||
-      p.authorUsername.toLowerCase() === user.username.toLowerCase() ||
-      (p.authorName.toLowerCase() === user.displayName.toLowerCase() && !p.isAnonymous)
+      (user.id && p.authorUserId === user.id) ||
+      (myUsernameLower && (p.authorUsername || '').toLowerCase() === myUsernameLower) ||
+      (myDisplayNameLower &&
+        (p.authorName || '').toLowerCase() === myDisplayNameLower &&
+        !p.isAnonymous)
   );
 
   const myConfessions = myPosts.filter((p) => p.type === 'confession');
@@ -220,7 +232,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ initialTab = 'posts' }
     (a) =>
       a.isPublic &&
       !a.isDraft &&
-      (a.authorUsername?.toLowerCase() === user.username.toLowerCase() || !a.authorUsername)
+      ((myUsernameLower && (a.authorUsername || '').toLowerCase() === myUsernameLower) ||
+        !a.authorUsername)
   );
 
   const totalMyItems = myPosts.length + myAnswersList.length;
@@ -234,10 +247,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ initialTab = 'posts' }
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
     return (
-      p.content.toLowerCase().includes(q) ||
+      (p.content || '').toLowerCase().includes(q) ||
       (p.title && p.title.toLowerCase().includes(q)) ||
       (p.category && p.category.toLowerCase().includes(q)) ||
-      (p.hashtags && p.hashtags.some((t) => t.toLowerCase().includes(q)))
+      (p.hashtags && p.hashtags.some((t) => (t || '').toLowerCase().includes(q)))
     );
   });
 
@@ -246,8 +259,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ initialTab = 'posts' }
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
     return (
-      a.questionText.toLowerCase().includes(q) ||
-      a.answerText.toLowerCase().includes(q)
+      (a.questionText || '').toLowerCase().includes(q) ||
+      (a.answerText || '').toLowerCase().includes(q)
     );
   });
 
@@ -267,19 +280,19 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ initialTab = 'posts' }
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
     return (
-      p.content.toLowerCase().includes(q) ||
+      (p.content || '').toLowerCase().includes(q) ||
       (p.title && p.title.toLowerCase().includes(q)) ||
-      p.authorName.toLowerCase().includes(q) ||
-      p.authorUsername.toLowerCase().includes(q) ||
+      (p.authorName || '').toLowerCase().includes(q) ||
+      (p.authorUsername || '').toLowerCase().includes(q) ||
       (p.category && p.category.toLowerCase().includes(q)) ||
-      (p.hashtags && p.hashtags.some((t) => t.toLowerCase().includes(q)))
+      (p.hashtags && p.hashtags.some((t) => (t || '').toLowerCase().includes(q)))
     );
   });
 
   const handleCopy = async () => {
     await copyUserLink();
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    timersRef.current.push(setTimeout(() => setCopied(false), 2000));
   };
 
   const handleShareProfile = () => {
@@ -301,7 +314,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ initialTab = 'posts' }
     e.preventDefault();
     if (saveProfileStage !== 'idle') return;
     setSaveProfileStage('saving');
-    setTimeout(() => {
+    const t1 = setTimeout(() => {
       updateProfile({
         displayName: editName.trim(),
         bio: editBio.trim(),
@@ -310,11 +323,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ initialTab = 'posts' }
           editCustomPrompt.trim() || "There's something you've been wanting to ask...",
       });
       setSaveProfileStage('confirmed');
-      setTimeout(() => {
+      const t2 = setTimeout(() => {
         setSaveProfileStage('idle');
         setActiveModal(null);
       }, 480);
+      timersRef.current.push(t2);
     }, 360);
+    timersRef.current.push(t1);
   };
 
   const handleAddWord = (e: React.FormEvent) => {
@@ -1712,10 +1727,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ initialTab = 'posts' }
                   return;
                 }
                 setSupportStage('sending');
-                setTimeout(() => {
+                const t1 = setTimeout(() => {
                   const created = submitSupportTicket(supportSubject, supportMessage);
                   setSupportStage('confirmed');
-                  setTimeout(() => {
+                  const t2 = setTimeout(() => {
                     setSupportStage('idle');
                     setSupportMessage('');
                     setActiveModal(null);
@@ -1723,7 +1738,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ initialTab = 'posts' }
                       openTicketInSettings(created.id);
                     }
                   }, 520);
+                  timersRef.current.push(t2);
                 }, 320);
+                timersRef.current.push(t1);
               }}
               className="pt-3 border-t border-[#EAE6F0] dark:border-[#262036] space-y-3"
             >

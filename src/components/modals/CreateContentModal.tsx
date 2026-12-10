@@ -69,7 +69,7 @@ export const CreateContentModal: React.FC = () => {
   const [selectedType, setSelectedType] = useState<SocialPostType | null>(null);
   const [content, setContent] = useState('');
   const [title, setTitle] = useState('');
-  const [category, setCategory] = useState('Campus Life');
+  const [category, setCategory] = useState('Banter & Hot Takes');
   const [isAnonymous, setIsAnonymous] = useState(false);
   const [pollOptions, setPollOptions] = useState<string[]>(['', '']);
   const [selectedHashtags, setSelectedHashtags] = useState<string[]>([]);
@@ -80,6 +80,14 @@ export const CreateContentModal: React.FC = () => {
   const contentTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   const [publishStage, setPublishStage] = useState<'idle' | 'publishing' | 'confirmed'>('idle');
+  const publishTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  useEffect(() => {
+    return () => {
+      publishTimersRef.current.forEach((t) => clearTimeout(t));
+      publishTimersRef.current = [];
+    };
+  }, []);
 
   const mention = useMentionAutocomplete({
     text: content,
@@ -139,14 +147,14 @@ export const CreateContentModal: React.FC = () => {
     if (draftPostType) {
       setSelectedType(draftPostType);
       setIsAnonymous(draftPostType === 'confession' || !isLoggedIn);
-      setCategory(draftPostType === 'confession' ? 'Love' : 'Campus Life');
+      setCategory(draftPostType === 'confession' ? 'Confessions' : 'Banter & Hot Takes');
       setDraftPostType(null);
     }
     if (draftQuotedPost) {
       setQuotedPost(draftQuotedPost);
       setSelectedType('post');
       setIsAnonymous(!isLoggedIn);
-      setCategory(draftQuotedPost.category || 'Campus Life');
+      setCategory(draftQuotedPost.category || 'Banter & Hot Takes');
       setDraftQuotedPost(null);
     }
   }, [
@@ -218,16 +226,13 @@ export const CreateContentModal: React.FC = () => {
     setSelectedType(type);
     if (type === 'confession') {
       setIsAnonymous(true);
-      setCategory('Love');
+      setCategory('Confessions');
     } else if (type === 'poll') {
       setIsAnonymous(!isLoggedIn);
-      setCategory('Campus Life');
-    } else if (type === 'discussion') {
-      setIsAnonymous(!isLoggedIn);
-      setCategory('Campus Life');
+      setCategory('Polls & Debates');
     } else {
       setIsAnonymous(!isLoggedIn);
-      setCategory('Campus Life');
+      setCategory('Banter & Hot Takes');
     }
   };
 
@@ -279,8 +284,8 @@ export const CreateContentModal: React.FC = () => {
       ? {
           id: quotedPost.id,
           type: quotedPost.type,
-          authorName: quotedPost.isAnonymous ? 'Anonymous Student' : quotedPost.authorName,
-          authorUsername: quotedPost.isAnonymous ? 'anon_student' : quotedPost.authorUsername,
+          authorName: quotedPost.isAnonymous ? 'Anonymous' : quotedPost.authorName,
+          authorUsername: quotedPost.isAnonymous ? 'anon_user' : quotedPost.authorUsername,
           authorAvatar: quotedPost.isAnonymous ? undefined : quotedPost.authorAvatar,
           authorCampus: quotedPost.authorCampus,
           isAnonymous: Boolean(quotedPost.isAnonymous),
@@ -292,7 +297,7 @@ export const CreateContentModal: React.FC = () => {
         }
       : undefined;
 
-    setTimeout(() => {
+    const outerTimer = setTimeout(() => {
       createSocialPost({
         type: targetType,
         content: content.trim(),
@@ -309,7 +314,7 @@ export const CreateContentModal: React.FC = () => {
 
       setPublishStage('confirmed');
 
-      setTimeout(() => {
+      const innerTimer = setTimeout(() => {
         setIsSubmitting(false);
         setPublishStage('idle');
         setIsCreateModalOpen(false);
@@ -333,7 +338,9 @@ export const CreateContentModal: React.FC = () => {
           setActiveView('home');
         }
       }, 500);
+      publishTimersRef.current.push(innerTimer);
     }, 420);
+    publishTimersRef.current.push(outerTimer);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -368,7 +375,7 @@ export const CreateContentModal: React.FC = () => {
     {
       type: 'post',
       title: 'Post',
-      desc: 'Share your thoughts, campus moments, or updates with everyone.',
+      desc: 'Share your thoughts, hot takes, or updates with everyone.',
       icon: <CreatePostIcon size={32} />,
       cardStyle: 'bg-[#FAF9FC] dark:bg-[#171322] hover:bg-white dark:hover:bg-[#1C172B] hover:border-[#5420F5]/40',
       accentColor: 'group-hover:text-[#5420F5] dark:group-hover:text-[#B9A7FF]',
@@ -385,7 +392,7 @@ export const CreateContentModal: React.FC = () => {
     {
       type: 'poll',
       title: 'Poll',
-      desc: 'Ask a multiple-choice question and see how students vote live.',
+      desc: 'Ask a multiple-choice question and see live community votes.',
       icon: <CreatePollIcon size={32} />,
       cardStyle: 'bg-[#FAF9FC] dark:bg-[#171322] hover:bg-white dark:hover:bg-[#1C172B] hover:border-[#5420F5]/40',
       accentColor: 'group-hover:text-[#5420F5] dark:group-hover:text-[#B9A7FF]',
@@ -393,7 +400,7 @@ export const CreateContentModal: React.FC = () => {
     {
       type: 'discussion',
       title: 'Discussion',
-      desc: 'Kick off a campus debate or ask for advice from fellow students.',
+      desc: 'Kick off a lively debate or ask the community for advice.',
       icon: <CreateDiscussionIcon size={32} />,
       cardStyle: 'bg-[#FAF9FC] dark:bg-[#171322] hover:bg-white dark:hover:bg-[#1C172B] hover:border-[#5420F5]/40',
       accentColor: 'group-hover:text-[#5420F5] dark:group-hover:text-[#B9A7FF]',
@@ -427,7 +434,7 @@ export const CreateContentModal: React.FC = () => {
               </h3>
               <p className="text-xs text-[#706B7D] dark:text-[#9E97B3]">
                 {selectedType
-                  ? 'Share with Nigerian campus students'
+                  ? 'Share with the community'
                   : 'Choose what you want to share'}
               </p>
             </div>
@@ -543,7 +550,9 @@ export const CreateContentModal: React.FC = () => {
                           : user.displayName}
                       </span>
                       <span className="text-[10px] text-[#706B7D] dark:text-[#9E97B3] block">
-                        {user.campus || 'Nigerian Campus Community'}
+                        {user.interestTags && user.interestTags.length > 0
+                          ? user.interestTags.slice(0, 2).join(' · ')
+                          : 'Gen-Z Social & Q&A'}
                       </span>
                     </div>
                   </div>
@@ -553,7 +562,7 @@ export const CreateContentModal: React.FC = () => {
                       type="button"
                       onClick={() => {
                         if (!isLoggedIn && isAnonymous) {
-                          showToast('Please log in to post with your public student profile.', 'info');
+                          showToast('Please log in to post with your public profile.', 'info');
                           handleClose();
                           setActiveView('profile');
                           return;
@@ -578,14 +587,23 @@ export const CreateContentModal: React.FC = () => {
                 <label className="text-xs font-bold text-slate-700 dark:text-[#D5D0E6] block mb-1.5">Category</label>
                 <div className="flex flex-wrap gap-1.5">
                   {(selectedType === 'confession'
-                    ? ['Love', 'School', 'Relationships', 'Campus Life', 'Money', 'Fashion']
+                    ? [
+                        'Confessions',
+                        'Dating & Relationships',
+                        'Banter & Hot Takes',
+                        'Lifestyle',
+                        'Money & Hustle',
+                        'Anonymous Q&A',
+                      ]
                     : [
-                        'Campus Life',
-                        'Relationships',
-                        'Tech & Gadgets',
-                        'Music',
-                        'Money',
-                        'Fashion',
+                        'Banter & Hot Takes',
+                        'Dating & Relationships',
+                        'Lifestyle',
+                        'Pop Culture & Music',
+                        'Tech & Gaming',
+                        'Money & Hustle',
+                        'Fashion & Style',
+                        'Polls & Debates',
                       ]
                   ).map((cat) => (
                     <button
@@ -616,8 +634,8 @@ export const CreateContentModal: React.FC = () => {
                     onChange={(e) => setTitle(e.target.value)}
                     placeholder={
                       selectedType === 'poll'
-                        ? 'e.g. Which do you prefer on campus?'
-                        : "e.g. What's the best part about your campus life?"
+                        ? 'e.g. Which weekend vibe wins?'
+                        : "e.g. What's an unpopular opinion everyone needs to hear?"
                     }
                     className="w-full px-3.5 py-2.5 bg-[#FAF9FC] dark:bg-[#171322] border border-[#EAE6F0] dark:border-[#262036] rounded-xl text-base sm:text-sm font-bold text-[#191525] dark:text-[#F4F2FA] focus:outline-none focus:border-[#5420F5]"
                     required
@@ -665,7 +683,7 @@ export const CreateContentModal: React.FC = () => {
                           ? 'bg-[#5420F5] text-white'
                           : 'bg-[#FAF9FC] dark:bg-[#171322] border border-[#EAE6F0] dark:border-[#262036] text-[#706B7D] dark:text-[#9E97B3] hover:text-[#5420F5] dark:hover:text-[#B9A7FF]'
                       }`}
-                      title="Mention a student (@)"
+                      title="Mention someone (@)"
                     >
                       <AtSign className="w-3 h-3" />
                       <span>Mention</span>
@@ -695,8 +713,8 @@ export const CreateContentModal: React.FC = () => {
                         : selectedType === 'confession'
                         ? 'Share your secret, story, or crush anonymously'
                         : selectedType === 'discussion'
-                        ? 'Add some thoughts to kick off the conversation... Use @ to tag students'
-                        : 'Tell the campus what is on your mind today... Use @ to mention or # for tags'
+                        ? 'Add some thoughts to kick off the conversation... Use @ to tag friends'
+                        : 'Drop what is on your mind today... Use @ to mention or # for tags'
                     }
                     className="w-full px-3.5 py-2.5 bg-[#FAF9FC] dark:bg-[#171322] border border-[#EAE6F0] dark:border-[#262036] rounded-xl text-base sm:text-sm text-[#191525] dark:text-[#F4F2FA] placeholder:text-slate-400 dark:placeholder:text-[#7D7594] focus:outline-none focus:border-[#5420F5] resize-none"
                     required={selectedType !== 'poll' && !pendingGif && !quotedPost}
@@ -756,10 +774,10 @@ export const CreateContentModal: React.FC = () => {
                         id: quotedPost.id,
                         type: quotedPost.type,
                         authorName: quotedPost.isAnonymous
-                          ? 'Anonymous Student'
+                          ? 'Anonymous'
                           : quotedPost.authorName,
                         authorUsername: quotedPost.isAnonymous
-                          ? 'anon_student'
+                          ? 'anon_user'
                           : quotedPost.authorUsername,
                         authorAvatar: quotedPost.isAnonymous
                           ? undefined
@@ -804,7 +822,7 @@ export const CreateContentModal: React.FC = () => {
                         value={opt}
                         onChange={(e) => handlePollOptionChange(idx, e.target.value)}
                         placeholder={`Option ${idx + 1} (e.g. ${
-                          idx === 0 ? 'Indomie' : idx === 1 ? 'Jollof Rice' : 'Spaghetti'
+                          idx === 0 ? 'Stay in' : idx === 1 ? 'Go out' : 'Both'
                         })`}
                         className="flex-1 min-h-[40px] px-3 py-2 bg-[#FAF9FC] dark:bg-[#171322] border border-[#EAE6F0] dark:border-[#262036] rounded-xl text-base sm:text-sm font-semibold text-[#191525] dark:text-[#F4F2FA] placeholder:text-slate-400 dark:placeholder:text-[#7D7594] focus:outline-none focus:border-[#5420F5]"
                         required
@@ -834,7 +852,7 @@ export const CreateContentModal: React.FC = () => {
                 trendingTags={liveTrendingTags}
                 maxTags={6}
                 label="Hashtags (Optional)"
-                placeholder="Type a tag (e.g. ExamWeek) and press Space or Add"
+                placeholder="Type a tag (e.g. HotTake) and press Space or Add"
               />
 
               {/* Submit Buttons */}
@@ -861,7 +879,7 @@ export const CreateContentModal: React.FC = () => {
                   {publishStage === 'publishing' ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                      <span>Publishing to campus feed...</span>
+                      <span>Publishing to feed...</span>
                     </>
                   ) : publishStage === 'confirmed' ? (
                     <>
@@ -873,7 +891,7 @@ export const CreateContentModal: React.FC = () => {
                   ) : (
                     <>
                       <Send className="w-4 h-4 shrink-0" />
-                      <span>Publish to Campus Feed</span>
+                      <span>Publish to Feed</span>
                     </>
                   )}
                 </button>
@@ -884,7 +902,7 @@ export const CreateContentModal: React.FC = () => {
       </div>
       <KlipyGifPicker
         isOpen={showGifPicker}
-        customerId={user.id || user.username || 'bopoi_student'}
+        customerId={user.id || user.username || 'bopoi_user'}
         onSelect={(gif) => {
           setPendingGif({
             mediaUrl: gif.url,

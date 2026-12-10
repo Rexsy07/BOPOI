@@ -28,7 +28,7 @@ export const HashtagPicker: React.FC<HashtagPickerProps> = ({
   trendingTags = [],
   maxTags = 6,
   label = 'Hashtags',
-  placeholder = 'Type a tag (e.g. ExamWeek) and tap Add',
+  placeholder = 'Type a tag (e.g. HotTakes) and tap Add',
 }) => {
   const [draftInput, setDraftInput] = useState('');
 
@@ -78,7 +78,7 @@ export const HashtagPicker: React.FC<HashtagPickerProps> = ({
     }
   };
 
-  // Build ordered suggestions: category presets + live campus trending tags
+  // Build ordered suggestions: category presets + live trending tags
   const allSuggestions = useMemo(() => {
     const seen = new Set<string>();
     const combined: string[] = [];

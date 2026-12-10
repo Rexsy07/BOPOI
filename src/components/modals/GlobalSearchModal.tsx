@@ -133,9 +133,10 @@ export const GlobalSearchModal: React.FC = () => {
       }
     >();
     creators.forEach((c) => {
+      if (!c.username) return;
       map.set(c.username.toLowerCase(), {
         id: c.id,
-        name: c.name,
+        name: c.name || c.username,
         username: c.username,
         avatarUrl: c.avatarUrl || '',
         campus: c.campus || 'Nigerian Campus',
@@ -144,14 +145,15 @@ export const GlobalSearchModal: React.FC = () => {
       });
     });
     accounts.forEach((a) => {
+      if (!a.username) return;
       if (!map.has(a.username.toLowerCase())) {
         map.set(a.username.toLowerCase(), {
           id: a.id,
-          name: a.displayName,
+          name: a.displayName || a.username,
           username: a.username,
           avatarUrl: a.avatarUrl,
           campus: a.campus || 'Nigerian Campus',
-          bio: a.bio,
+          bio: a.bio || '',
           isCreator: Boolean(a.isVerified || a.isCreator),
         });
       }

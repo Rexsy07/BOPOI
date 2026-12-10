@@ -21,6 +21,10 @@ import {
   mergeModerationReports,
 } from './reportChat.ts';
 import {
+  sanitizeSafeMediaUrl,
+  stripSensitiveUserOverrideFields,
+} from '../utils/urlSanitizer.ts';
+import {
   fetchPersonalizedSocialFeed,
   fetchTwoTowerVectorSignals,
   TwoTowerPostSignal,
@@ -118,6 +122,107 @@ export function formatRelativeTime(isoOrDate?: string | number | null): string {
   return new Date(ts).toLocaleDateString();
 }
 
+let cachedAccessToken: string | null = null;
+let cachedSessionUserId: string | null = null;
+let cachedSessionInitialized = false;
+let inFlightSessionPromise: Promise<{ access_token?: string; user?: { id?: string } } | null> | null = null;
+
+if (supabase) {
+  supabase.auth.onAuthStateChange((event, session) => {
+    cachedAccessToken = session?.access_token ?? null;
+    cachedSessionUserId = session?.user?.id ?? null;
+    cachedSessionInitialized = true;
+    if (event === 'SIGNED_OUT' || !session?.user) {
+      cachedAccessToken = null;
+      cachedSessionUserId = null;
+    }
+  });
+}
+
+export function getCachedSessionUserId(): string | null {
+  return cachedSessionUserId;
+}
+
+export function clearCachedSupabaseSession(): void {
+  cachedAccessToken = null;
+  cachedSessionUserId = null;
+  cachedSessionInitialized = true;
+}
+
+export function hasStoredSupabaseAuthToken(): boolean {
+  if (typeof window === 'undefined' || !isSupabaseConfigured) return false;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('sb-') && k.endsWith('-auth-token')) {
+        const raw = localStorage.getItem(k);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (parsed && (parsed.access_token || parsed.refresh_token || parsed?.currentSession?.access_token)) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+export async function getCoalescedSession(): Promise<{
+  access_token?: string;
+  user?: { id?: string };
+} | null> {
+  if (!supabase) return null;
+  if (inFlightSessionPromise) return inFlightSessionPromise;
+  inFlightSessionPromise = supabase.auth
+    .getSession()
+    .then(({ data, error }) => {
+      const s = !error ? (data?.session ?? null) : null;
+      cachedAccessToken = s?.access_token ?? null;
+      cachedSessionUserId = s?.user?.id ?? null;
+      cachedSessionInitialized = true;
+      return s;
+    })
+    .catch(() => {
+      cachedAccessToken = null;
+      cachedSessionUserId = null;
+      cachedSessionInitialized = true;
+      return null;
+    })
+    .finally(() => {
+      inFlightSessionPromise = null;
+    });
+  return inFlightSessionPromise;
+}
+
+const unavailableApiRoutes = new Set<string>();
+
+export function isApiRouteUnavailable(path: string): boolean {
+  const basePath = path.split('?')[0];
+  return unavailableApiRoutes.has(basePath);
+}
+
+export function markApiRouteUnavailable(path: string, status?: number): void {
+  if (status === 404 || status === 405) {
+    unavailableApiRoutes.add(path.split('?')[0]);
+  }
+}
+
+export async function getSupabaseAuthHeaders(): Promise<Record<string, string>> {
+  if (!supabase) return {};
+  if (cachedAccessToken) {
+    return { Authorization: `Bearer ${cachedAccessToken}` };
+  }
+  if (!cachedSessionInitialized) {
+    const session = await getCoalescedSession();
+    if (session?.access_token) {
+      return { Authorization: `Bearer ${session.access_token}` };
+    }
+  }
+  return {};
+}
+
 /**
  * Generates or retrieves a persistent anonymous client token so unauthenticated
  * senders can view and reply to their 1-on-1 private convos via RPC.
@@ -141,7 +246,10 @@ export function getOrCreateAnonymousSenderToken(): string {
     localStorage.setItem(SENDER_TOKEN_STORAGE_KEY, token);
     return token;
   } catch {
-    return `anon_${Date.now().toString(36)}`;
+    const fallbackHex = Array.from({ length: 24 }, () =>
+      Math.floor(Math.random() * 16).toString(16)
+    ).join('');
+    return `anon_${Date.now().toString(36)}_${fallbackHex}`;
   }
 }
 
@@ -300,24 +408,32 @@ export async function uploadRoomIconToSupabaseStorage(
 ): Promise<string> {
   const raw = (iconEmoji || '').trim();
   const cleanUrl = raw.startsWith('img:') ? raw.slice(4) : raw;
-  if (!cleanUrl.startsWith('data:image/')) {
-    return raw;
+  const safeCleanUrl = sanitizeSafeMediaUrl(cleanUrl, {
+    allowDataImage: true,
+    allowDataVideo: false,
+    allowRelativeApiMedia: true,
+  });
+  if (!safeCleanUrl || !safeCleanUrl.startsWith('data:image/')) {
+    return safeCleanUrl ? `img:${safeCleanUrl}` : raw;
   }
   if (!supabase) {
-    return raw.startsWith('img:') ? raw : `img:${raw}`;
+    return `img:${safeCleanUrl}`;
   }
 
   try {
-    const parts = cleanUrl.split(',');
-    if (parts.length < 2) return raw.startsWith('img:') ? raw : `img:${raw}`;
+    const parts = safeCleanUrl.split(',');
+    if (parts.length < 2) return `img:${safeCleanUrl}`;
     const meta = parts[0];
     const base64 = parts[1];
-    const mimeMatch = meta.match(/data:(image\/[a-zA-Z0-9+.-]+);base64/);
-    const mimeType = mimeMatch ? mimeMatch[1] : 'image/webp';
+    const mimeMatch = meta.match(/data:(image\/(?:png|jpeg|jpg|webp|gif|avif));base64/i);
+    if (!mimeMatch) return 'svg:campus-life';
+    const mimeType = mimeMatch[1].toLowerCase();
     const ext = mimeType.includes('png')
       ? 'png'
       : mimeType.includes('jpeg') || mimeType.includes('jpg')
       ? 'jpg'
+      : mimeType.includes('gif')
+      ? 'gif'
       : 'webp';
 
     const binary = atob(base64);
@@ -440,11 +556,12 @@ export async function persistRoomIconToDatabase(params: {
   }
 
   // 4. Server-side fallback route (uses SUPABASE_SERVICE_ROLE_KEY when configured)
-  if (!persistedToDb && typeof window !== 'undefined') {
+  if (!persistedToDb && typeof window !== 'undefined' && !isApiRouteUnavailable('/api/rooms/sync-icon')) {
     try {
+      const authHeaders = await getSupabaseAuthHeaders();
       const res = await fetch('/api/rooms/sync-icon', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           roomId: params.roomId,
           roomName: params.roomName,
@@ -452,6 +569,7 @@ export async function persistRoomIconToDatabase(params: {
           iconBg: params.iconBg,
         }),
       });
+      markApiRouteUnavailable('/api/rooms/sync-icon', res.status);
       if (res.ok) {
         const json = await res.json();
         if (json?.persisted) {
@@ -545,15 +663,12 @@ export async function fetchSupabaseSocialPosts(
       { optionCounts: Map<string, number>; total: number }
     >();
 
-    let effectiveUserId = currentUserId;
-    if (!effectiveUserId || !/^[0-9a-f-]{36}$/i.test(effectiveUserId)) {
-      const { data: sessionData } = await supabase.auth.getSession();
-      if (sessionData.session?.user?.id) {
-        effectiveUserId = sessionData.session.user.id;
-      }
-    }
-
-    const validUuid = effectiveUserId && /^[0-9a-f-]{36}$/i.test(effectiveUserId);
+    const validUuid = Boolean(
+      currentUserId &&
+        /^[0-9a-f-]{36}$/i.test(currentUserId) &&
+        (!cachedSessionInitialized || !cachedSessionUserId || cachedSessionUserId === currentUserId)
+    );
+    const effectiveUserId = validUuid ? currentUserId : undefined;
     const pollPostIds = postsRows
       .filter((r: any) => r.type === 'poll' && r.id)
       .map((r: any) => String(r.id));
@@ -668,10 +783,11 @@ export async function fetchSupabaseSocialPosts(
           });
 
         const pOverride = postOverrides[row.id] || {};
-        const uOverride =
+        const uOverride = stripSensitiveUserOverrideFields(
           (row.author_user_id && userOverrides[row.author_user_id]) ||
-          (row.author_username && userOverrides[String(row.author_username).toLowerCase()]) ||
-          {};
+            (row.author_username && userOverrides[String(row.author_username).toLowerCase()]) ||
+            {}
+        );
 
         const rawContent = pOverride.content ?? row.content;
         const decodedPostEnvelope = decodeSocialPostEnvelope(rawContent);
@@ -684,10 +800,7 @@ export async function fetchSupabaseSocialPosts(
           authorAvatar: uOverride.avatarUrl || row.author_avatar || undefined,
           authorCampus: uOverride.campus || row.author_campus || undefined,
           authorUserId: row.author_user_id || undefined,
-          authorIsVerified:
-            uOverride.isVerified !== undefined
-              ? uOverride.isVerified
-              : Boolean(row.author_is_verified),
+          authorIsVerified: Boolean(row.author_is_verified),
           isAnonymous: Boolean(row.is_anonymous),
           category: inferCanonicalPostCategory({
             category: pOverride.category ?? (row.category || 'Campus Life'),
@@ -698,7 +811,14 @@ export async function fetchSupabaseSocialPosts(
           }),
           title: pOverride.title !== undefined ? pOverride.title : row.title || undefined,
           content: decodedPostEnvelope.text,
-          mediaUrl: decodedPostEnvelope.mediaUrl || row.media_url || undefined,
+          mediaUrl:
+            decodedPostEnvelope.mediaUrl ||
+            sanitizeSafeMediaUrl(row.media_url, {
+              allowDataImage: true,
+              allowDataVideo: true,
+              allowRelativeApiMedia: true,
+            }) ||
+            undefined,
           mediaType: decodedPostEnvelope.mediaType || row.media_type || undefined,
           quotedPostId: decodedPostEnvelope.quotedPostId || undefined,
           quotedPostSnapshot: decodedPostEnvelope.quotedPostSnapshot || undefined,
@@ -782,7 +902,22 @@ export function decodeSocialPostEnvelope(rawText?: string | null): {
       try {
         const parsed = JSON.parse(decodeURIComponent(quoteMatch[1]));
         if (parsed && parsed.id) {
-          quotedPostSnapshot = parsed;
+          const safeQuoteMedia = sanitizeSafeMediaUrl(parsed.mediaUrl, {
+            allowDataImage: true,
+            allowDataVideo: true,
+            allowRelativeApiMedia: true,
+          });
+          const rawQuoteAvatar =
+            typeof parsed.authorAvatar === 'string' ? parsed.authorAvatar : undefined;
+          const safeQuoteAvatar =
+            rawQuoteAvatar && rawQuoteAvatar.startsWith('bopoi-char:')
+              ? rawQuoteAvatar
+              : sanitizeSafeMediaUrl(rawQuoteAvatar, { allowDataVideo: false });
+          quotedPostSnapshot = {
+            ...parsed,
+            mediaUrl: safeQuoteMedia,
+            authorAvatar: safeQuoteAvatar,
+          };
           quotedPostId = String(parsed.id);
         }
       } catch {
@@ -794,8 +929,15 @@ export function decodeSocialPostEnvelope(rawText?: string | null): {
 
     const mediaMatch = remaining.match(ROOM_MEDIA_ENVELOPE_REGEX);
     if (mediaMatch) {
-      mediaType = mediaMatch[1] === 'video' ? 'video' : mediaMatch[1] === 'gif' ? 'gif' : 'image';
-      mediaUrl = mediaMatch[2];
+      const safeMedia = sanitizeSafeMediaUrl(mediaMatch[2], {
+        allowDataImage: true,
+        allowDataVideo: true,
+        allowRelativeApiMedia: true,
+      });
+      if (safeMedia) {
+        mediaType = mediaMatch[1] === 'video' ? 'video' : mediaMatch[1] === 'gif' ? 'gif' : 'image';
+        mediaUrl = safeMedia;
+      }
       remaining = mediaMatch[3] || '';
       continue;
     }
@@ -834,16 +976,26 @@ export function parseRoomMessageMedia(
   const str = String(rawText || '');
   const match = str.match(ROOM_MEDIA_ENVELOPE_REGEX);
   if (match) {
+    const safeUrl = sanitizeSafeMediaUrl(match[2], {
+      allowDataImage: true,
+      allowDataVideo: true,
+      allowRelativeApiMedia: true,
+    });
     return {
       mediaType: match[1] === 'video' ? 'video' : match[1] === 'gif' ? 'gif' : 'image',
-      mediaUrl: match[2],
+      mediaUrl: safeUrl,
       text: match[3] || '',
     };
   }
-  if (rowMediaUrl) {
+  const safeRowUrl = sanitizeSafeMediaUrl(rowMediaUrl, {
+    allowDataImage: true,
+    allowDataVideo: true,
+    allowRelativeApiMedia: true,
+  });
+  if (safeRowUrl) {
     return {
       text: str,
-      mediaUrl: rowMediaUrl,
+      mediaUrl: safeRowUrl,
       mediaType: rowMediaType === 'video' ? 'video' : rowMediaType === 'gif' ? 'gif' : 'image',
     };
   }
@@ -901,9 +1053,16 @@ export function removeLocalRoomMessageBackup(messageId: string, roomId?: string)
 
 export function detectRoomMediaFileType(file: File): 'image' | 'video' | null {
   const mime = (file.type || '').toLowerCase();
-  if (mime.startsWith('video/')) return 'video';
-  if (mime.startsWith('image/')) return 'image';
   const ext = (file.name || '').split('.').pop()?.toLowerCase() || '';
+  if (mime.includes('svg') || ext === 'svg' || ext === 'svgz') {
+    return null;
+  }
+  if (['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v', 'video/ogg', 'video/3gpp'].includes(mime)) {
+    return 'video';
+  }
+  if (['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'image/avif', 'image/heic', 'image/heif'].includes(mime)) {
+    return 'image';
+  }
   if (['mp4', 'webm', 'mov', 'm4v', 'ogv', '3gp', 'mkv'].includes(ext)) return 'video';
   if (['jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'heif', 'avif', 'bmp'].includes(ext)) {
     return 'image';
@@ -1058,30 +1217,34 @@ export async function uploadRoomMediaFile(
 
   // 2. Upload via backend `/api/rooms/upload-media` endpoint
   const dataUrl = compressedImageDataUrl || (await readFileAsDataUrl(file));
-  try {
-    const res = await fetch('/api/rooms/upload-media', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        dataUrl,
-        mimeType: file.type || (isVideo ? 'video/mp4' : 'image/jpeg'),
-        mediaType,
-        roomId,
-      }),
-    });
+  if (!isApiRouteUnavailable('/api/rooms/upload-media')) {
+    try {
+      const authHeaders = await getSupabaseAuthHeaders();
+      const res = await fetch('/api/rooms/upload-media', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({
+          dataUrl,
+          mimeType: file.type || (isVideo ? 'video/mp4' : 'image/jpeg'),
+          mediaType,
+          roomId,
+        }),
+      });
+      markApiRouteUnavailable('/api/rooms/upload-media', res.status);
 
-    const contentTypeHeader = res.headers.get('content-type') || '';
-    if (res.ok && contentTypeHeader.includes('application/json')) {
-      const json = await res.json();
-      if (json?.ok && json.mediaUrl) {
-        return {
-          mediaUrl: String(json.mediaUrl),
-          mediaType: json.mediaType === 'video' ? 'video' : 'image',
-        };
+      const contentTypeHeader = res.headers.get('content-type') || '';
+      if (res.ok && contentTypeHeader.includes('application/json')) {
+        const json = await res.json();
+        if (json?.ok && json.mediaUrl) {
+          return {
+            mediaUrl: String(json.mediaUrl),
+            mediaType: json.mediaType === 'video' ? 'video' : 'image',
+          };
+        }
       }
+    } catch {
+      // Fallback to direct client dataUrl if offline
     }
-  } catch {
-    // Fallback to direct client dataUrl if offline
   }
 
   return {
@@ -1547,10 +1710,11 @@ export async function fetchSupabaseProfiles(
     const adminCreated = getAdminCreatedUsers();
 
     const applyOverride = (base: UserProfile): UserProfile => {
-      const ov =
+      const ovRaw =
         userOverrides[base.id] ||
         (base.username ? userOverrides[base.username.toLowerCase()] : undefined) ||
         {};
+      const ov = stripSensitiveUserOverrideFields(ovRaw);
       return {
         ...base,
         ...ov,
@@ -1560,16 +1724,20 @@ export async function fetchSupabaseProfiles(
     const dbProfilesRaw: UserProfile[] = rows
       .filter(
         (r: any) =>
+          Boolean(r?.id) &&
           !deletedUsers.has(r.id) &&
           !(r.username && deletedUsers.has(String(r.username).toLowerCase()))
       )
       .map((r: any) => {
+        const safeUsername = String(r.username || '').trim() || `user_${String(r.id).slice(0, 6)}`;
         const base: UserProfile = {
           id: r.id,
-          username: r.username,
-          displayName: r.display_name,
+          username: safeUsername,
+          displayName: String(r.display_name || safeUsername),
           email: r.id === currentUserId ? r.email || '' : '',
-          avatarUrl: r.avatar_url,
+          avatarUrl:
+            r.avatar_url ||
+            'char:v1|female|caramel|box-braids|#14111D|hoodie|#5420F5|none|confident|violet-glow|0',
           bio: r.bio || '',
           linkActive: r.link_active ?? true,
           followersCount: r.followers_count ?? 0,
@@ -1590,13 +1758,14 @@ export async function fetchSupabaseProfiles(
         return applyOverride(base);
       });
 
-    const existingUsernames = new Set(dbProfilesRaw.map((p) => p.username.toLowerCase()));
+    const existingUsernames = new Set(dbProfilesRaw.map((p) => (p.username || '').toLowerCase()));
     const extraAdminUsers = adminCreated
       .filter(
         (u) =>
+          Boolean(u?.username) &&
           !deletedUsers.has(u.id) &&
-          !deletedUsers.has(u.username.toLowerCase()) &&
-          !existingUsernames.has(u.username.toLowerCase())
+          !deletedUsers.has((u.username || '').toLowerCase()) &&
+          !existingUsernames.has((u.username || '').toLowerCase())
       )
       .map(applyOverride);
 
@@ -1688,7 +1857,7 @@ export async function fetchSupabaseProfiles(
     });
 
     const profiles: UserProfile[] = initialProfiles.map((p) => {
-      const uLower = p.username.toLowerCase();
+      const uLower = (p.username || '').toLowerCase();
       const edgeFollowers = Math.max(
         followerEdgeCounts.get(uLower) || 0,
         followerEdgeCounts.get(p.id) || 0
@@ -1697,25 +1866,6 @@ export async function fetchSupabaseProfiles(
         followingEdgeCounts.get(uLower) || 0,
         followingEdgeCounts.get(p.id) || 0
       );
-      const isMe =
-        (currentUserId && p.id === currentUserId) ||
-        (normCurrUser && uLower === normCurrUser);
-
-      if (
-        isMe &&
-        supabase &&
-        /^[0-9a-f-]{36}$/i.test(p.id) &&
-        (p.followersCount !== edgeFollowers || p.followingCount !== edgeFollowing)
-      ) {
-        supabase
-          .from('profiles')
-          .update({
-            followers_count: edgeFollowers,
-            following_count: edgeFollowing,
-          })
-          .eq('id', p.id)
-          .then(() => {});
-      }
 
       return {
         ...p,
@@ -1821,7 +1971,10 @@ export async function fetchSupabaseNotifications(currentUserId?: string): Promis
 /**
  * Fetch real-time Admin Console data (Moderation Reports, Campus Announcements, Audit Logs, Platform Settings, All Anon Messages)
  */
-export async function fetchSupabaseAdminData(isAdmin: boolean = false): Promise<{
+export async function fetchSupabaseAdminData(
+  isAdmin: boolean = false,
+  options?: { includeAdminTables?: boolean }
+): Promise<{
   reports: ModerationReport[];
   announcements: CampusAnnouncement[];
   auditLogs: AdminAuditLog[];
@@ -1830,17 +1983,18 @@ export async function fetchSupabaseAdminData(isAdmin: boolean = false): Promise<
 } | null> {
   if (!supabase) return null;
   try {
-    const emptyRes = Promise.resolve({ data: [] as any[] });
+    const loadFullAdminTables = Boolean(isAdmin && options?.includeAdminTables);
+    const emptyRes = Promise.resolve({ data: [] as any[], error: null as any });
     const [reportsRes, annRes, logsRes, settingsRes, anonMsgsRes] = await Promise.all([
-      isAdmin
+      loadFullAdminTables
         ? supabase.from('moderation_reports').select('*').order('created_at', { ascending: false }).limit(100)
         : emptyRes,
       supabase.from('campus_announcements').select('*').order('created_at', { ascending: false }).limit(50),
-      isAdmin
+      loadFullAdminTables
         ? supabase.from('admin_audit_logs').select('*').order('created_at', { ascending: false }).limit(100)
         : emptyRes,
       supabase.from('platform_settings').select('*').eq('id', 'global').maybeSingle(),
-      isAdmin
+      loadFullAdminTables
         ? supabase
             .from('anonymous_messages')
             .select(
@@ -1873,9 +2027,18 @@ export async function fetchSupabaseAdminData(isAdmin: boolean = false): Promise<
     });
 
     let serverReports: ModerationReport[] = [];
-    if (isAdmin && typeof fetch !== 'undefined') {
+    if (
+      loadFullAdminTables &&
+      (reportsRes.error || supabaseReports.length === 0) &&
+      typeof fetch !== 'undefined' &&
+      !isApiRouteUnavailable('/api/reports')
+    ) {
       try {
-        const resp = await fetch('/api/reports?isAdmin=true');
+        const authHeaders = await getSupabaseAuthHeaders();
+        const resp = await fetch('/api/reports?isAdmin=true', {
+          headers: authHeaders,
+        });
+        markApiRouteUnavailable('/api/reports', resp.status);
         if (resp.ok) {
           const json = await resp.json();
           if (Array.isArray(json?.reports)) serverReports = json.reports;
@@ -1982,6 +2145,7 @@ export async function fetchUserModerationReports(
   username?: string
 ): Promise<ModerationReport[]> {
   let supabaseReports: ModerationReport[] = [];
+  let supabaseQueryOk = false;
   if (supabase && (userId || username)) {
     try {
       let query = supabase
@@ -1996,7 +2160,10 @@ export async function fetchUserModerationReports(
         query = query.ilike('reporter_username', username);
       }
 
-      const { data } = await query;
+      const { data, error } = await query;
+      if (!error) {
+        supabaseQueryOk = true;
+      }
       if (Array.isArray(data)) {
         supabaseReports = data.map((r: any) => {
           const parsed = parseReportCaseEnvelope(r.admin_notes);
@@ -2025,12 +2192,21 @@ export async function fetchUserModerationReports(
   }
 
   let serverReports: ModerationReport[] = [];
-  if (typeof fetch !== 'undefined' && (userId || username)) {
+  if (
+    !supabaseQueryOk &&
+    typeof fetch !== 'undefined' &&
+    (userId || username) &&
+    !isApiRouteUnavailable('/api/reports')
+  ) {
     try {
       const qs = new URLSearchParams();
       if (userId) qs.set('userId', userId);
       if (username) qs.set('username', username);
-      const resp = await fetch(`/api/reports?${qs.toString()}`);
+      const authHeaders = await getSupabaseAuthHeaders();
+      const resp = await fetch(`/api/reports?${qs.toString()}`, {
+        headers: authHeaders,
+      });
+      markApiRouteUnavailable('/api/reports', resp.status);
       if (resp.ok) {
         const json = await resp.json();
         if (Array.isArray(json?.reports)) {
@@ -2096,9 +2272,19 @@ export function subscribeToSupabaseRealtime(
   const connect = () => {
     if (disposed || !supabase) return;
 
-    if (activeRealtimeChannel) {
-      supabase.removeChannel(activeRealtimeChannel);
-      activeRealtimeChannel = null;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+
+    const previousChannel = activeRealtimeChannel;
+    activeRealtimeChannel = null;
+    if (previousChannel) {
+      try {
+        supabase.removeChannel(previousChannel);
+      } catch {
+        // ignore stale channel cleanup errors
+      }
     }
 
     const channel = supabase.channel('bopoi_live_postgres_changes');
@@ -2124,9 +2310,17 @@ export function subscribeToSupabaseRealtime(
       );
     }
 
+    activeRealtimeChannel = channel;
+
     channel.subscribe((status) => {
-      if (disposed) return;
+      // Ignore lifecycle events from stale/replaced channels so removeChannel() cannot loop
+      if (disposed || activeRealtimeChannel !== channel) return;
+
       if (status === 'SUBSCRIBED') {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
         const wasReconnect = hasEverSubscribed;
         hasEverSubscribed = true;
         retryAttempt = 0;
@@ -2138,16 +2332,18 @@ export function subscribeToSupabaseRealtime(
         status === 'TIMED_OUT' ||
         status === 'CLOSED'
       ) {
-        if (reconnectTimer) clearTimeout(reconnectTimer);
-        const delayMs = Math.min(8000, 1400 * Math.pow(1.6, retryAttempt));
-        retryAttempt += 1;
+        if (reconnectTimer) return;
+        const baseDelay = Math.min(30000, 2800 * Math.pow(1.6, retryAttempt));
+        const jitter = Math.floor(Math.random() * 600);
+        retryAttempt = Math.min(retryAttempt + 1, 8);
         reconnectTimer = setTimeout(() => {
-          if (!disposed) connect();
-        }, delayMs);
+          reconnectTimer = null;
+          if (!disposed && activeRealtimeChannel === channel) {
+            connect();
+          }
+        }, baseDelay + jitter);
       }
     });
-
-    activeRealtimeChannel = channel;
   };
 
   connect();
@@ -2158,9 +2354,14 @@ export function subscribeToSupabaseRealtime(
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
-    if (activeRealtimeChannel && supabase) {
-      supabase.removeChannel(activeRealtimeChannel);
-      activeRealtimeChannel = null;
+    const ch = activeRealtimeChannel;
+    activeRealtimeChannel = null;
+    if (ch && supabase) {
+      try {
+        supabase.removeChannel(ch);
+      } catch {
+        // ignore
+      }
     }
   };
 }

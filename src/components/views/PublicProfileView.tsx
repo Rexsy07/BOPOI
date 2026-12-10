@@ -55,51 +55,56 @@ export const PublicProfileView: React.FC = () => {
 
   // Active profile data
   const profile = selectedPublicUser || creators[0] || user;
+  const profileUsername = profile?.username || '';
+  const profileUsernameLower = profileUsername.toLowerCase();
+  const myUsernameLower = (user.username || '').toLowerCase();
   const profileName =
-    ('name' in profile ? profile.name : (profile as any).displayName) || profile.username;
-  const isMe = profile.username.toLowerCase() === user.username.toLowerCase();
+    ('name' in profile ? profile.name : (profile as any).displayName) || profileUsername || 'Student';
+  const profileNameLower = profileName.toLowerCase();
+  const isMe = Boolean(profileUsernameLower && profileUsernameLower === myUsernameLower);
   const isAnonymous =
-    profile.username.toLowerCase().startsWith('anon') ||
-    profileName.toLowerCase().includes('anon');
+    profileUsernameLower.startsWith('anon') ||
+    profileNameLower.includes('anon');
 
   const creatorRecord = creators.find(
-    (c) => c.username.toLowerCase() === profile.username.toLowerCase()
+    (c) => (c.username || '').toLowerCase() === profileUsernameLower
   );
-  const isFollowing = isFollowingUser(profile.username);
+  const isFollowing = isFollowingUser(profileUsername);
   const isLoggedIn = Boolean(isAuthenticated && user.username && user.username !== 'student');
   const followsYou =
     !isMe &&
     !isAnonymous &&
     isLoggedIn &&
-    getFollowingForUser(profile.username).some(
-      (c) => c.username.toLowerCase() === user.username.toLowerCase()
+    getFollowingForUser(profileUsername).some(
+      (c) => (c.username || '').toLowerCase() === myUsernameLower
     );
   const liveFollowers = useMemo(
-    () => (isAnonymous ? [] : getFollowersForUser(profile.username)),
-    [isAnonymous, getFollowersForUser, profile.username]
+    () => (isAnonymous ? [] : getFollowersForUser(profileUsername)),
+    [isAnonymous, getFollowersForUser, profileUsername]
   );
   const liveFollowersCount = liveFollowers.length;
-  const liveFollowingCount = isAnonymous ? 0 : getFollowingForUser(profile.username).length;
+  const liveFollowingCount = isAnonymous ? 0 : getFollowingForUser(profileUsername).length;
 
   const mutualFollowers = useMemo(() => {
     if (!isLoggedIn || isMe || isAnonymous) return [];
     const myFollowingSet = new Set(
-      getFollowingForUser(user.username).map((c) => c.username.toLowerCase())
+      getFollowingForUser(user.username || '').map((c) => (c.username || '').toLowerCase())
     );
     return liveFollowers.filter((f) => {
-      const uname = f.username.toLowerCase();
+      const uname = (f.username || '').toLowerCase();
       return (
+        Boolean(uname) &&
         myFollowingSet.has(uname) &&
-        uname !== user.username.toLowerCase() &&
-        uname !== profile.username.toLowerCase()
+        uname !== myUsernameLower &&
+        uname !== profileUsernameLower
       );
     });
-  }, [isLoggedIn, isMe, isAnonymous, getFollowingForUser, user.username, liveFollowers, profile.username]);
+  }, [isLoggedIn, isMe, isAnonymous, getFollowingForUser, user.username, liveFollowers, myUsernameLower, profileUsernameLower]);
 
   const verifiedUsernameSet = useMemo(() => {
     const set = new Set<string>();
     for (const u of accounts || []) {
-      if (u.isVerified || u.isCreator) {
+      if ((u.isVerified || u.isCreator) && u.username) {
         set.add(u.username.toLowerCase());
       }
     }
@@ -108,25 +113,26 @@ export const PublicProfileView: React.FC = () => {
 
   const studentPosts = socialPosts.filter(
     (p) =>
-      p.authorUsername.toLowerCase() === profile.username.toLowerCase() ||
-      p.authorName.toLowerCase() === profileName.toLowerCase()
+      (profileUsernameLower && (p.authorUsername || '').toLowerCase() === profileUsernameLower) ||
+      (profileNameLower && (p.authorName || '').toLowerCase() === profileNameLower)
   );
 
   const studentAnswers = Object.values(answers).filter(
     (a) =>
       a.isPublic &&
       !a.isDraft &&
-      a.authorUsername?.toLowerCase() === profile.username.toLowerCase()
+      profileUsernameLower &&
+      (a.authorUsername || '').toLowerCase() === profileUsernameLower
   );
 
   const studentRooms = rooms.filter(
     (r) =>
-      r.creatorName?.toLowerCase() === profileName.toLowerCase() ||
+      (profileNameLower && (r.creatorName || '').toLowerCase() === profileNameLower) ||
       r.messages?.some(
         (m) =>
           !m.isAnonymous &&
-          (m.authorUsername.toLowerCase() === profile.username.toLowerCase() ||
-            m.authorName.toLowerCase() === profileName.toLowerCase())
+          ((profileUsernameLower && (m.authorUsername || '').toLowerCase() === profileUsernameLower) ||
+            (profileNameLower && (m.authorName || '').toLowerCase() === profileNameLower))
       )
   );
 

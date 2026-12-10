@@ -95,7 +95,7 @@ create index if not exists idx_room_presence_last_seen
 create or replace function public.sync_answer_likes_count()
 returns trigger
 language plpgsql
-security definer
+security definer set search_path = public
 as $$
 begin
   if (tg_op = 'INSERT') then
@@ -141,7 +141,7 @@ create trigger trg_social_posts_updated_at
 create or replace function public.notify_on_anonymous_message()
 returns trigger
 language plpgsql
-security definer
+security definer set search_path = public
 as $$
 begin
   insert into public.notifications (
@@ -180,7 +180,7 @@ create trigger trg_notify_on_anonymous_message
 create or replace function public.notify_on_message_convo_reply()
 returns trigger
 language plpgsql
-security definer
+security definer set search_path = public
 as $$
 declare
   v_msg public.anonymous_messages%rowtype;
@@ -243,7 +243,7 @@ create trigger trg_notify_on_message_convo_reply
 create or replace function public.notify_on_post_like()
 returns trigger
 language plpgsql
-security definer
+security definer set search_path = public
 as $$
 declare
   v_post public.social_posts%rowtype;
@@ -296,7 +296,7 @@ create trigger trg_notify_on_post_like
 create or replace function public.notify_on_post_comment()
 returns trigger
 language plpgsql
-security definer
+security definer set search_path = public
 as $$
 declare
   v_post public.social_posts%rowtype;
@@ -388,7 +388,7 @@ create trigger trg_notify_on_post_comment
 create or replace function public.notify_on_user_follow()
 returns trigger
 language plpgsql
-security definer
+security definer set search_path = public
 as $$
 declare
   v_follower public.profiles%rowtype;
@@ -438,7 +438,7 @@ create trigger trg_notify_on_user_follow
 create or replace function public.notify_on_room_reply()
 returns trigger
 language plpgsql
-security definer
+security definer set search_path = public
 as $$
 declare
   v_orig public.room_messages%rowtype;
@@ -881,7 +881,7 @@ begin
 end;
 $$;
 
--- 4.9b Update Community Room Profile Icon Atomically
+-- 4.9b Update Community Room Profile Icon Atomically (Creator or Admin Only)
 create or replace function public.update_community_room_icon(
   p_room_id uuid,
   p_icon_emoji text,
@@ -891,7 +891,23 @@ returns boolean
 language plpgsql
 security definer set search_path = public
 as $$
+declare
+  v_uid uuid := auth.uid();
+  v_room public.community_rooms%rowtype;
 begin
+  if v_uid is null or public.is_user_suspended() then
+    raise exception 'Authentication required';
+  end if;
+
+  select * into v_room from public.community_rooms where id = p_room_id;
+  if not found then
+    return false;
+  end if;
+
+  if v_room.creator_user_id is distinct from v_uid and not public.is_admin() then
+    raise exception 'Unauthorized: Only the room creator or an admin can update room icons';
+  end if;
+
   update public.community_rooms
   set icon_emoji = p_icon_emoji,
       icon_bg = coalesce(nullif(trim(p_icon_bg), ''), icon_bg)
@@ -1104,7 +1120,7 @@ create policy "Users manage their own push subscriptions"
 drop policy if exists "Anyone authenticated can submit moderation reports" on public.moderation_reports;
 create policy "Anyone authenticated can submit moderation reports"
   on public.moderation_reports for insert
-  with check (auth.uid() = reporter_user_id or reporter_user_id is null);
+  with check (auth.uid() is not null and auth.uid() = reporter_user_id);
 
 drop policy if exists "Room presence is viewable by everyone" on public.room_presence;
 create policy "Room presence is viewable by everyone"

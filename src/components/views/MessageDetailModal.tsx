@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
 import { BopoiAnonymousAvatar } from '../brand/BopoiAnonymousAvatar.tsx';
+import { sanitizeSafeMediaUrl } from '../../utils/urlSanitizer.ts';
 import { CampusCharacterAvatar } from '../brand/character/index.ts';
 import { VerifiedCreatorBadge } from '../ui/VerifiedCreatorBadge.tsx';
 import { MentionText } from '../ui/MentionText.tsx';
@@ -186,7 +187,7 @@ export const MessageDetailModal: React.FC = () => {
                     </button>
                   </>
                 ) : (
-                  'Anonymous Student'
+                  'Anonymous'
                 )}
               </h2>
               <p className="text-[11px] text-[#706B7D] dark:text-[#9E97B3]">
@@ -366,46 +367,53 @@ export const MessageDetailModal: React.FC = () => {
             className="mx-4 sm:mx-5"
           />
 
-          {pendingGif && (
-            <div className="bg-[#FAF9FC] dark:bg-[#171322] border border-[#EAE6F0] dark:border-[#262036] rounded-2xl p-2 px-3 flex items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2.5 min-w-0">
-                {/\.(mp4|webm)(\?|$)/i.test(pendingGif.mediaUrl) ? (
-                  <video
-                    src={pendingGif.mediaUrl}
-                    autoPlay
-                    loop
-                    muted
-                    playsInline
-                    className="w-11 h-11 rounded-xl object-cover border border-[#EAE6F0] dark:border-[#262036] shrink-0"
-                  />
-                ) : (
-                  <img
-                    src={pendingGif.mediaUrl}
-                    alt={pendingGif.title}
-                    referrerPolicy="no-referrer"
-                    className="w-11 h-11 rounded-xl object-cover border border-[#EAE6F0] dark:border-[#262036] shrink-0"
-                  />
-                )}
-                <div className="min-w-0">
-                  <span className="text-[11px] font-black text-[#5420F5] dark:text-[#B9A4FF] block">
-                    GIF Attached
-                  </span>
-                  <p className="text-[11px] text-[#706B7D] dark:text-[#9E97B3] truncate">
-                    {pendingGif.title || 'Add a caption or tap send'}
-                  </p>
+          {pendingGif && (() => {
+            const safePendingUrl = sanitizeSafeMediaUrl(pendingGif.mediaUrl, {
+              allowDataImage: true,
+              allowDataVideo: true,
+            });
+            if (!safePendingUrl) return null;
+            return (
+              <div className="bg-[#FAF9FC] dark:bg-[#171322] border border-[#EAE6F0] dark:border-[#262036] rounded-2xl p-2 px-3 flex items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {/\.(mp4|webm)(\?|$)/i.test(safePendingUrl) ? (
+                    <video
+                      src={safePendingUrl}
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      className="w-11 h-11 rounded-xl object-cover border border-[#EAE6F0] dark:border-[#262036] shrink-0"
+                    />
+                  ) : (
+                    <img
+                      src={safePendingUrl}
+                      alt={pendingGif.title}
+                      referrerPolicy="no-referrer"
+                      className="w-11 h-11 rounded-xl object-cover border border-[#EAE6F0] dark:border-[#262036] shrink-0"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <span className="text-[11px] font-black text-[#5420F5] dark:text-[#B9A4FF] block">
+                      GIF Attached
+                    </span>
+                    <p className="text-[11px] text-[#706B7D] dark:text-[#9E97B3] truncate">
+                      {pendingGif.title || 'Add a caption or tap send'}
+                    </p>
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setPendingGif(null)}
+                  className="min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[#706B7D] dark:text-[#9E97B3] hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0 transition-colors"
+                  title="Remove GIF"
+                  aria-label="Remove attached GIF"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setPendingGif(null)}
-                className="min-h-[36px] min-w-[36px] rounded-full flex items-center justify-center hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[#706B7D] dark:text-[#9E97B3] hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0 transition-colors"
-                title="Remove GIF"
-                aria-label="Remove attached GIF"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
+            );
+          })()}
 
           <form onSubmit={handlePostComment} className="flex items-center gap-1.5 sm:gap-2">
             <button
@@ -417,8 +425,8 @@ export const MessageDetailModal: React.FC = () => {
                   ? 'bg-[#5420F5] border-[#5420F5] text-white'
                   : 'bg-[#FAF9FC] dark:bg-[#171322] border-[#EAE6F0] dark:border-[#262036] text-[#5420F5] dark:text-[#8E6BFF] hover:bg-[#F0EBFF] dark:hover:bg-[#231942]'
               }`}
-              title="Mention a student (@)"
-              aria-label="Mention a student"
+              title="Mention someone (@)"
+              aria-label="Mention someone"
             >
               <AtSign className="w-4 h-4" />
             </button>
@@ -481,7 +489,7 @@ export const MessageDetailModal: React.FC = () => {
                   targetType: 'anonymous_message',
                   targetId: liveMessage.id,
                   targetLabel: 'anonymous message',
-                  targetPreview: liveMessage.text.slice(0, 140),
+                  targetPreview: (liveMessage.text || '').slice(0, 140),
                 })
               }
               className="min-h-[38px] text-amber-700 dark:text-amber-400 hover:underline font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
@@ -514,7 +522,7 @@ export const MessageDetailModal: React.FC = () => {
       {/* Klipy GIF Picker Modal */}
       <KlipyGifPicker
         isOpen={showGifPicker}
-        customerId={user.id || user.username || 'bopoi_student'}
+        customerId={user.id || user.username || 'bopoi_user'}
         onSelect={(gif) => {
           setPendingGif({ mediaUrl: gif.url, title: gif.title });
           setTimeout(() => convoInputRef.current?.focus(), 40);

@@ -117,8 +117,8 @@ export const ReportCaseChatModal: React.FC<ReportCaseChatModalProps> = ({
               </div>
               <p className="text-xs text-[#706B7D] dark:text-[#9E97B3] truncate">
                 {viewerRole === 'moderator'
-                  ? `With @${liveReport.reporterUsername || 'student'} · ${liveReport.createdAt}`
-                  : `Campus Moderation · ${liveReport.createdAt}`}
+                  ? `With @${liveReport.reporterUsername || 'member'} · ${liveReport.createdAt}`
+                  : `Trust & Safety Moderation · ${liveReport.createdAt}`}
               </p>
             </div>
           </div>
@@ -185,8 +185,8 @@ export const ReportCaseChatModal: React.FC<ReportCaseChatModalProps> = ({
                       {isOwnBubble
                         ? 'You'
                         : isModMessage
-                        ? 'Campus Moderator'
-                        : `@${msg.senderUsername || 'student'}`}
+                        ? 'Safety Moderator'
+                        : `@${msg.senderUsername || 'member'}`}
                     </span>
                     <span className={isOwnBubble ? 'text-white/75' : 'text-slate-400 dark:text-[#7D7594]'}>
                       {msg.createdAt}
@@ -305,7 +305,7 @@ export const ReportCaseChatModal: React.FC<ReportCaseChatModalProps> = ({
               onChange={(e) => setReplyText(e.target.value)}
               placeholder={
                 viewerRole === 'moderator'
-                  ? `Reply to @${liveReport.reporterUsername || 'student'}...`
+                  ? `Reply to @${liveReport.reporterUsername || 'member'}...`
                   : 'Write a message to moderators...'
               }
               className="flex-1 min-w-0 min-h-[44px] px-4 py-2.5 bg-[#FAF9FC] dark:bg-[#171322] border border-[#EAE6F0] dark:border-[#262036] rounded-xl text-base sm:text-xs text-[#191525] dark:text-[#F4F2FA] placeholder:text-slate-400 dark:placeholder:text-[#7D7594] focus:outline-none focus:border-[#5420F5]"

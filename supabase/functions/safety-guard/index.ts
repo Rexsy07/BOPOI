@@ -12,9 +12,36 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+const USERNAME_RE = /^[a-zA-Z0-9_.]{1,40}$/;
+const ipRateWindows = new Map<string, number[]>();
+
+function isRateLimited(key: string, maxRequests = 25, windowMs = 10 * 60 * 1000): boolean {
+  const now = Date.now();
+  const timestamps = (ipRateWindows.get(key) || []).filter((ts) => now - ts < windowMs);
+  if (timestamps.length >= maxRequests) {
+    ipRateWindows.set(key, timestamps);
+    return true;
+  }
+  timestamps.push(now);
+  ipRateWindows.set(key, timestamps);
+  if (ipRateWindows.size > 2000) {
+    for (const [k, v] of ipRateWindows.entries()) {
+      if (v.every((ts) => now - ts >= windowMs)) ipRateWindows.delete(k);
+    }
+  }
+  return false;
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
+  }
+
+  if (req.method !== 'POST') {
+    return new Response(JSON.stringify({ ok: false, error: 'Method not allowed' }), {
+      status: 405,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
   }
 
   try {
@@ -23,31 +50,59 @@ Deno.serve(async (req: Request) => {
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
     const { recipientUsername, text, senderToken } = await req.json();
+    const cleanUsername = String(recipientUsername || '').replace(/^@/, '').trim();
+    const cleanText = String(text || '').trim();
+    const cleanSenderToken =
+      typeof senderToken === 'string' && senderToken.trim().length >= 20 && senderToken.trim().length <= 128
+        ? senderToken.trim()
+        : '';
 
-    if (!recipientUsername || !text || String(text).trim().length < 2) {
+    if (!cleanUsername || !USERNAME_RE.test(cleanUsername)) {
       return new Response(
-        JSON.stringify({ ok: false, error: 'Please enter a valid anonymous message.' }),
+        JSON.stringify({ ok: false, error: 'Invalid recipient username.' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (cleanText.length < 2 || cleanText.length > 2000) {
+      return new Response(
+        JSON.stringify({ ok: false, error: 'Message must be between 2 and 2000 characters.' }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
 
     // Hash client IP + senderToken so recipient can block abusive anonymous senders without exposing their IP
-    const clientIp = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'anon-ip';
+    const rawIp = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'anon-ip';
+    const clientIp = rawIp.replace(/[^a-fA-F0-9.:]/g, '').slice(0, 64) || 'anon-ip';
     const encoder = new TextEncoder();
+    const ipHashBuf = await crypto.subtle.digest('SHA-256', encoder.encode(clientIp));
+    const ipRateKey = Array.from(new Uint8Array(ipHashBuf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .slice(0, 24);
+
+    if (isRateLimited(ipRateKey)) {
+      return new Response(
+        JSON.stringify({ ok: false, error: 'Too many messages sent. Please try again later.' }),
+        { status: 429, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
     const hashBuffer = await crypto.subtle.digest(
       'SHA-256',
-      encoder.encode(`${clientIp}:${senderToken || 'anon'}`)
+      encoder.encode(`${clientIp}:${cleanSenderToken || 'anon'}`)
     );
     const senderFingerprint = Array.from(new Uint8Array(hashBuffer))
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('')
       .slice(0, 24);
 
-    // Look up recipient and safety settings
+    // Look up recipient and safety settings (use escaped exact match)
+    const escapedUsername = cleanUsername.replace(/[%_\\]/g, '\\$&');
     const { data: recipient } = await supabase
       .from('profiles')
-      .select('id, username, link_active')
-      .ilike('username', String(recipientUsername).replace(/^@/, '').trim())
+      .select('id, username, link_active, is_suspended')
+      .ilike('username', escapedUsername)
       .maybeSingle();
 
     if (!recipient) {
@@ -57,7 +112,7 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    if (!recipient.link_active) {
+    if (!recipient.link_active || recipient.is_suspended) {
       return new Response(
         JSON.stringify({ ok: false, error: 'This student has paused their anonymous link.' }),
         { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -70,14 +125,17 @@ Deno.serve(async (req: Request) => {
       .eq('user_id', recipient.id)
       .maybeSingle();
 
-    if (safety?.blocked_senders?.includes(senderFingerprint)) {
+    if (
+      safety?.blocked_senders?.includes(senderFingerprint) ||
+      (cleanSenderToken && safety?.blocked_senders?.includes(cleanSenderToken))
+    ) {
       return new Response(
         JSON.stringify({ ok: false, error: 'You cannot send messages to this link.' }),
         { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
 
-    const lowerText = String(text).toLowerCase();
+    const lowerText = cleanText.toLowerCase();
     const blockedWord = (safety?.hidden_words || []).find(
       (w: string) => w && lowerText.includes(w.toLowerCase().trim())
     );
@@ -96,8 +154,8 @@ Deno.serve(async (req: Request) => {
       .insert({
         recipient_user_id: recipient.id,
         recipient_username: recipient.username,
-        sender_token: senderToken || senderFingerprint,
-        text: String(text).trim(),
+        sender_token: cleanSenderToken || senderFingerprint,
+        text: cleanText,
       })
       .select('id, created_at')
       .single();
@@ -108,9 +166,9 @@ Deno.serve(async (req: Request) => {
       JSON.stringify({ ok: true, messageId: inserted.id, createdAt: inserted.created_at }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
-  } catch (err) {
+  } catch {
     return new Response(
-      JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Server error' }),
+      JSON.stringify({ ok: false, error: 'Unable to send anonymous message.' }),
       { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
   }

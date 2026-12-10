@@ -25,62 +25,89 @@ import { useMobileKeyboard } from './hooks/useMobileKeyboard.ts';
 
 import { OnboardingView } from './components/views/OnboardingView.tsx';
 
-// Fast Lazy-Loaded Secondary Views for instant initial load and zero-jank navigation
-const HomeLandingView = lazy(() =>
+// Fast Lazy-Loaded Secondary Views with automatic retry & stale-chunk recovery after deploys
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  importer: () => Promise<{ default: T }>
+) {
+  return lazy(async () => {
+    try {
+      return await importer();
+    } catch (firstErr) {
+      await new Promise((r) => setTimeout(r, 250));
+      try {
+        return await importer();
+      } catch (secondErr) {
+        try {
+          const lastReload = Number(sessionStorage.getItem('bopoi_chunk_reload_at') || '0');
+          if (Date.now() - lastReload > 15000) {
+            sessionStorage.setItem('bopoi_chunk_reload_at', String(Date.now()));
+            window.location.reload();
+            return new Promise<{ default: T }>(() => {});
+          }
+        } catch {
+          // ignore storage errors
+        }
+        throw secondErr ?? firstErr;
+      }
+    }
+  });
+}
+
+const HomeLandingView = lazyWithRetry(() =>
   import('./components/views/HomeLandingView.tsx').then((m) => ({ default: m.HomeLandingView }))
 );
-const SplashView = lazy(() =>
+const SplashView = lazyWithRetry(() =>
   import('./components/views/SplashView.tsx').then((m) => ({ default: m.SplashView }))
 );
-const ConfessionsView = lazy(() =>
+const ConfessionsView = lazyWithRetry(() =>
   import('./components/views/ConfessionsView.tsx').then((m) => ({ default: m.ConfessionsView }))
 );
-const PollsView = lazy(() =>
+const PollsView = lazyWithRetry(() =>
   import('./components/views/PollsView.tsx').then((m) => ({ default: m.PollsView }))
 );
-const PollDetailView = lazy(() =>
+const PollDetailView = lazyWithRetry(() =>
   import('./components/views/PollDetailView.tsx').then((m) => ({ default: m.PollDetailView }))
 );
-const DiscussionsView = lazy(() =>
+const DiscussionsView = lazyWithRetry(() =>
   import('./components/views/DiscussionsView.tsx').then((m) => ({ default: m.DiscussionsView }))
 );
-const RoomsView = lazy(() =>
+const RoomsView = lazyWithRetry(() =>
   import('./components/views/RoomsView.tsx').then((m) => ({ default: m.RoomsView }))
 );
-const RoomDetailView = lazy(() =>
+const RoomDetailView = lazyWithRetry(() =>
   import('./components/views/RoomDetailView.tsx').then((m) => ({ default: m.RoomDetailView }))
 );
-const PostDetailView = lazy(() =>
+const PostDetailView = lazyWithRetry(() =>
   import('./components/views/PostDetailView.tsx').then((m) => ({ default: m.PostDetailView }))
 );
-const RegisterView = lazy(() =>
+const RegisterView = lazyWithRetry(() =>
   import('./components/views/RegisterView.tsx').then((m) => ({ default: m.RegisterView }))
 );
-const LinkReadyView = lazy(() =>
+const LinkReadyView = lazyWithRetry(() =>
   import('./components/views/LinkReadyView.tsx').then((m) => ({ default: m.LinkReadyView }))
 );
-const InboxView = lazy(() =>
+const InboxView = lazyWithRetry(() =>
   import('./components/views/InboxView.tsx').then((m) => ({ default: m.InboxView }))
 );
-const MessageDetailModal = lazy(() =>
+const MessageDetailModal = lazyWithRetry(() =>
   import('./components/views/MessageDetailModal.tsx').then((m) => ({ default: m.MessageDetailModal }))
 );
-const AnswerStudioView = lazy(() =>
+const AnswerStudioView = lazyWithRetry(() =>
   import('./components/views/AnswerStudioView.tsx').then((m) => ({ default: m.AnswerStudioView }))
 );
-const ProfileView = lazy(() =>
+const ProfileView = lazyWithRetry(() =>
   import('./components/views/ProfileView.tsx').then((m) => ({ default: m.ProfileView }))
 );
-const PublicProfileView = lazy(() =>
+const PublicProfileView = lazyWithRetry(() =>
   import('./components/views/PublicProfileView.tsx').then((m) => ({ default: m.PublicProfileView }))
 );
-const PublicAskView = lazy(() =>
+const PublicAskView = lazyWithRetry(() =>
   import('./components/views/PublicAskView.tsx').then((m) => ({ default: m.PublicAskView }))
 );
-const MessageSentView = lazy(() =>
+const MessageSentView = lazyWithRetry(() =>
   import('./components/views/MessageSentView.tsx').then((m) => ({ default: m.MessageSentView }))
 );
-const AdminConsoleView = lazy(() =>
+const AdminConsoleView = lazyWithRetry(() =>
   import('./components/views/AdminConsoleView.tsx').then((m) => ({ default: m.AdminConsoleView }))
 );
 
@@ -349,13 +376,17 @@ const AppContent: React.FC = () => {
       {/* Main Layout Shell */}
       {isStandaloneView ? (
         <main className="flex-1 w-full min-w-0 flex flex-col overflow-x-clip">
-          <Suspense fallback={<FastViewSkeleton />}>{renderActiveView()}</Suspense>
+          <ErrorBoundary key={activeView} compact onRecoverHome={() => setActiveView('home')}>
+            <Suspense fallback={<FastViewSkeleton />}>{renderActiveView()}</Suspense>
+          </ErrorBoundary>
         </main>
       ) : isWideWorkspace ? (
         <div className="max-w-[1280px] mx-auto w-full flex justify-center lg:px-4 flex-1 min-w-0">
           <DesktopNavRail />
           <main className="flex-1 min-w-0 max-w-5xl lg:border-x border-[#EAE6F0] dark:border-[#262036] bg-white dark:bg-[#0E0C14] min-h-dvh flex flex-col overflow-x-clip">
-            <Suspense fallback={<FastViewSkeleton />}>{renderActiveView()}</Suspense>
+            <ErrorBoundary key={activeView} compact onRecoverHome={() => setActiveView('home')}>
+              <Suspense fallback={<FastViewSkeleton />}>{renderActiveView()}</Suspense>
+            </ErrorBoundary>
           </main>
         </div>
       ) : (
@@ -376,14 +407,21 @@ const AppContent: React.FC = () => {
                 <div className="flex items-center gap-2 min-w-0">
                   <CampusMegaphoneIcon size={15} />
                   <span className="font-black text-[11px] text-[#FFC928] shrink-0">
-                    {activeAnnouncement.campus}:
+                    {activeAnnouncement.campus &&
+                    activeAnnouncement.campus !== 'All Campuses' &&
+                    activeAnnouncement.campus !== 'All Users'
+                      ? activeAnnouncement.campus
+                      : 'Announcement'}
+                    :
                   </span>
                   <span className="font-bold truncate">{activeAnnouncement.title}</span>
                 </div>
                 <span className="text-[11px] font-black underline shrink-0">View</span>
               </div>
             )}
-            <Suspense fallback={<FastViewSkeleton />}>{renderActiveView()}</Suspense>
+            <ErrorBoundary key={activeView} compact onRecoverHome={() => setActiveView('home')}>
+              <Suspense fallback={<FastViewSkeleton />}>{renderActiveView()}</Suspense>
+            </ErrorBoundary>
           </main>
           <DesktopDiscoveryRail />
         </div>

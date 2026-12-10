@@ -315,7 +315,10 @@ export const InboxView: React.FC = () => {
             const lastConvo = convoList.length > 0 ? convoList[convoList.length - 1] : null;
             const recipientAccount = isSentMode
               ? accounts.find(
-                  (acc) => acc.username.toLowerCase() === msg.recipientUsername.toLowerCase()
+                  (acc) =>
+                    Boolean(msg.recipientUsername) &&
+                    (acc.username || '').toLowerCase() ===
+                      (msg.recipientUsername || '').toLowerCase()
                 )
               : undefined;
 

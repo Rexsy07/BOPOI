@@ -315,7 +315,7 @@ CREATE TRIGGER on_auth_user_created
 CREATE OR REPLACE FUNCTION public.sync_post_likes_count()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY DEFINER SET search_path = public
 AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
@@ -336,7 +336,7 @@ CREATE TRIGGER trg_sync_post_likes_count
 CREATE OR REPLACE FUNCTION public.sync_post_comments_count()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY DEFINER SET search_path = public
 AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
@@ -357,7 +357,7 @@ CREATE TRIGGER trg_sync_post_comments_count
 CREATE OR REPLACE FUNCTION public.sync_post_comment_likes_count()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY DEFINER SET search_path = public
 AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
@@ -378,7 +378,7 @@ CREATE TRIGGER trg_sync_post_comment_likes_count
 CREATE OR REPLACE FUNCTION public.sync_poll_votes_count()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY DEFINER SET search_path = public
 AS $$
 DECLARE
   v_post_id uuid;
@@ -429,7 +429,7 @@ CREATE TRIGGER trg_sync_poll_votes_count
 CREATE OR REPLACE FUNCTION public.sync_user_follows_count()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY DEFINER SET search_path = public
 AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
@@ -452,7 +452,7 @@ CREATE TRIGGER trg_sync_user_follows_count
 CREATE OR REPLACE FUNCTION public.sync_message_replies_count()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY DEFINER SET search_path = public
 AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
@@ -473,7 +473,7 @@ CREATE TRIGGER trg_sync_message_replies_count
 CREATE OR REPLACE FUNCTION public.sync_message_answer_likes_count()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY DEFINER SET search_path = public
 AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
@@ -493,7 +493,7 @@ CREATE TRIGGER trg_sync_message_answer_likes_count
 CREATE OR REPLACE FUNCTION public.sync_message_answered_status()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY DEFINER SET search_path = public
 AS $$
 BEGIN
   IF TG_OP = 'INSERT' OR TG_OP = 'UPDATE' THEN
@@ -518,7 +518,7 @@ CREATE TRIGGER trg_sync_message_answered_status
 CREATE OR REPLACE FUNCTION public.sync_room_members_count()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY DEFINER SET search_path = public
 AS $$
 DECLARE
   target_room_id uuid;
@@ -549,7 +549,7 @@ CREATE TRIGGER trg_sync_room_members_count
 CREATE OR REPLACE FUNCTION public.sync_room_message_likes_count()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY DEFINER SET search_path = public
 AS $$
 BEGIN
   IF TG_OP = 'INSERT' THEN
@@ -570,7 +570,7 @@ CREATE TRIGGER trg_sync_room_message_likes_count
 CREATE OR REPLACE FUNCTION public.sync_room_message_reactions_jsonb()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY DEFINER SET search_path = public
 AS $$
 DECLARE
   target_msg_id uuid;
@@ -604,7 +604,7 @@ CREATE TRIGGER trg_sync_room_message_reactions_jsonb
 CREATE OR REPLACE FUNCTION public.sync_room_online_count()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY DEFINER SET search_path = public
 AS $$
 DECLARE
   target_room_id uuid;
@@ -2178,7 +2178,7 @@ BEGIN
   CREATE POLICY "Anyone can view social posts" ON public.social_posts FOR SELECT USING (true);
   DROP POLICY IF EXISTS "Anyone can create social posts" ON public.social_posts;
   DROP POLICY IF EXISTS "Authenticated users can create social posts" ON public.social_posts;
-  CREATE POLICY "Authenticated users can create social posts" ON public.social_posts FOR INSERT WITH CHECK (auth.uid() IS NOT NULL AND (author_user_id IS NULL OR author_user_id = auth.uid()));
+  CREATE POLICY "Authenticated users can create social posts" ON public.social_posts FOR INSERT WITH CHECK (auth.uid() IS NOT NULL AND author_user_id = auth.uid());
   DROP POLICY IF EXISTS "Anyone can update social posts" ON public.social_posts;
   DROP POLICY IF EXISTS "Authors can update own social posts" ON public.social_posts;
   CREATE POLICY "Authors can update own social posts" ON public.social_posts FOR UPDATE USING (auth.uid() IS NOT NULL AND auth.uid() = author_user_id) WITH CHECK (auth.uid() IS NOT NULL AND auth.uid() = author_user_id);
@@ -2222,7 +2222,7 @@ BEGIN
   CREATE POLICY "Anyone can view post comments" ON public.post_comments FOR SELECT USING (true);
   DROP POLICY IF EXISTS "Anyone can insert post comments" ON public.post_comments;
   DROP POLICY IF EXISTS "Authenticated users can insert post comments" ON public.post_comments;
-  CREATE POLICY "Authenticated users can insert post comments" ON public.post_comments FOR INSERT WITH CHECK (auth.uid() IS NOT NULL AND (author_user_id IS NULL OR author_user_id = auth.uid()));
+  CREATE POLICY "Authenticated users can insert post comments" ON public.post_comments FOR INSERT WITH CHECK (auth.uid() IS NOT NULL AND author_user_id = auth.uid());
   DROP POLICY IF EXISTS "Anyone can update post comments" ON public.post_comments;
   DROP POLICY IF EXISTS "Authors can update own post comments" ON public.post_comments;
   CREATE POLICY "Authors can update own post comments" ON public.post_comments FOR UPDATE USING (auth.uid() IS NOT NULL AND auth.uid() = author_user_id) WITH CHECK (auth.uid() IS NOT NULL AND auth.uid() = author_user_id);
@@ -2260,7 +2260,7 @@ BEGIN
   DROP POLICY IF EXISTS "Anyone can insert message comments" ON public.message_comments;
   DROP POLICY IF EXISTS "Participants can insert message comments" ON public.message_comments;
   CREATE POLICY "Participants can insert message comments" ON public.message_comments FOR INSERT WITH CHECK (
-    auth.uid() IS NOT NULL AND (author_user_id IS NULL OR author_user_id = auth.uid()) AND EXISTS (
+    auth.uid() IS NOT NULL AND author_user_id = auth.uid() AND EXISTS (
       SELECT 1 FROM public.anonymous_messages m
       WHERE m.id = message_comments.message_id
         AND (m.recipient_user_id = auth.uid() OR m.sender_user_id = auth.uid())
@@ -2288,11 +2288,11 @@ BEGIN
   CREATE POLICY "Anyone can view community rooms" ON public.community_rooms FOR SELECT USING (true);
   DROP POLICY IF EXISTS "Anyone can create community rooms" ON public.community_rooms;
   DROP POLICY IF EXISTS "Authenticated users can create community rooms" ON public.community_rooms;
-  CREATE POLICY "Authenticated users can create community rooms" ON public.community_rooms FOR INSERT WITH CHECK (creator_user_id IS NULL OR creator_user_id = auth.uid());
+  CREATE POLICY "Authenticated users can create community rooms" ON public.community_rooms FOR INSERT WITH CHECK (auth.uid() IS NOT NULL AND creator_user_id = auth.uid());
   DROP POLICY IF EXISTS "Anyone can update community rooms" ON public.community_rooms;
   DROP POLICY IF EXISTS "Creators can update community rooms" ON public.community_rooms;
   DROP POLICY IF EXISTS "Users can update room icons and metadata" ON public.community_rooms;
-  CREATE POLICY "Creators can update community rooms" ON public.community_rooms FOR UPDATE USING (creator_user_id IS NULL OR auth.uid() = creator_user_id OR public.is_admin()) WITH CHECK (creator_user_id IS NULL OR auth.uid() = creator_user_id OR public.is_admin());
+  CREATE POLICY "Creators can update community rooms" ON public.community_rooms FOR UPDATE USING (auth.uid() IS NOT NULL AND (auth.uid() = creator_user_id OR public.is_admin())) WITH CHECK (auth.uid() IS NOT NULL AND (auth.uid() = creator_user_id OR public.is_admin()));
   DROP POLICY IF EXISTS "Creators can delete community rooms" ON public.community_rooms;
   CREATE POLICY "Creators can delete community rooms" ON public.community_rooms FOR DELETE USING (auth.uid() IS NOT NULL AND auth.uid() = creator_user_id);
 
@@ -2312,7 +2312,7 @@ BEGIN
   CREATE POLICY "Anyone can view room messages" ON public.room_messages FOR SELECT USING (true);
   DROP POLICY IF EXISTS "Anyone can insert room messages" ON public.room_messages;
   DROP POLICY IF EXISTS "Authenticated users can insert room messages" ON public.room_messages;
-  CREATE POLICY "Authenticated users can insert room messages" ON public.room_messages FOR INSERT WITH CHECK (auth.uid() IS NOT NULL AND (author_user_id IS NULL OR author_user_id = auth.uid()));
+  CREATE POLICY "Authenticated users can insert room messages" ON public.room_messages FOR INSERT WITH CHECK (auth.uid() IS NOT NULL AND author_user_id = auth.uid());
   DROP POLICY IF EXISTS "Anyone can update room messages" ON public.room_messages;
   DROP POLICY IF EXISTS "Authors can update own room messages" ON public.room_messages;
   CREATE POLICY "Authors can update own room messages" ON public.room_messages FOR UPDATE USING (auth.uid() IS NOT NULL AND auth.uid() = author_user_id) WITH CHECK (auth.uid() IS NOT NULL AND auth.uid() = author_user_id);
@@ -2344,7 +2344,7 @@ BEGIN
   CREATE POLICY "Users manage own push subscriptions" ON public.push_subscriptions FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 
   DROP POLICY IF EXISTS "Authenticated users can submit moderation reports" ON public.moderation_reports;
-  CREATE POLICY "Authenticated users can submit moderation reports" ON public.moderation_reports FOR INSERT WITH CHECK (auth.uid() IS NOT NULL AND (reporter_user_id IS NULL OR reporter_user_id = auth.uid()));
+  CREATE POLICY "Authenticated users can submit moderation reports" ON public.moderation_reports FOR INSERT WITH CHECK (auth.uid() IS NOT NULL AND reporter_user_id = auth.uid());
   DROP POLICY IF EXISTS "Reporters can view own reports" ON public.moderation_reports;
   CREATE POLICY "Reporters can view own reports" ON public.moderation_reports FOR SELECT USING (auth.uid() = reporter_user_id);
 END $$;

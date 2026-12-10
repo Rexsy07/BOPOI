@@ -1,22 +1,23 @@
 import { RoomAssignedPersona } from '../types/index.ts';
+import { safeReadJson, safeRemoveItem, safeWriteJson } from './safeStorage.ts';
 
 export interface PresetPersona {
   id: string; // mask id matching PersonaMaskIcon, e.g. 'masked-student'
-  name: string; // e.g. 'Masked Student'
+  name: string; // e.g. 'Mystery Mask'
   tagline: string;
   emoji: string;
 }
 
 export const ROOM_PRESET_ALIASES: PresetPersona[] = [
-  { id: 'masked-student', name: 'Masked Student', tagline: 'Anonymous Founder', emoji: '🎭' },
+  { id: 'masked-student', name: 'Mystery Mask', tagline: 'Anonymous Host', emoji: '🎭' },
   { id: 'night-owl', name: 'Night Owl', tagline: 'Late Night Chatter', emoji: '🦉' },
-  { id: 'secret-confession', name: 'Secret Confession', tagline: 'Silent Brain', emoji: '🤫' },
-  { id: 'midnight-scholar', name: 'Midnight Scholar', tagline: 'Deep Thinker', emoji: '🧠' },
-  { id: 'hostel-phantom', name: 'Hostel Phantom', tagline: 'Ghost Student', emoji: '👻' },
-  { id: 'campus-rebel', name: 'Campus Rebel', tagline: 'Hot Takes', emoji: '⚡' },
+  { id: 'secret-confession', name: 'Secret Confession', tagline: 'No Filter', emoji: '🤫' },
+  { id: 'midnight-scholar', name: 'Deep Thinker', tagline: '3AM Thoughts', emoji: '🧠' },
+  { id: 'hostel-phantom', name: 'Midnight Phantom', tagline: 'Shadow Lurker', emoji: '👻' },
+  { id: 'campus-rebel', name: 'Plot Twist', tagline: 'Hot Takes', emoji: '⚡' },
   { id: 'secret-admirer', name: 'Secret Admirer', tagline: 'Love & Match', emoji: '💘' },
   { id: 'phantom-chatter', name: 'Phantom Chatter', tagline: 'Incognito', emoji: '🕶️' },
-  { id: 'neon-panther', name: 'Neon Panther', tagline: 'Campus Insider', emoji: '🐾' },
+  { id: 'neon-panther', name: 'Neon Panther', tagline: 'Vibe Curator', emoji: '🐾' },
   { id: 'public-profile', name: 'Secret Sleuth', tagline: 'Silent Observer', emoji: '👤' },
 ];
 
@@ -39,18 +40,12 @@ export function getSavedRoomPersona(
   }
 
   // 2. Check local client storage for persistent session recall
-  try {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem(getRoomPersonaStorageKey(roomId));
-      if (stored) {
-        const parsed: RoomAssignedPersona = JSON.parse(stored);
-        if (parsed && (parsed.userId === userId || !parsed.userId)) {
-          return parsed;
-        }
-      }
-    }
-  } catch {
-    // ignore
+  const parsed = safeReadJson<RoomAssignedPersona | null>(
+    getRoomPersonaStorageKey(roomId),
+    null
+  );
+  if (parsed && typeof parsed === 'object' && (parsed.userId === userId || !parsed.userId)) {
+    return parsed;
   }
   return null;
 }
@@ -59,26 +54,14 @@ export function getSavedRoomPersona(
  * Saves the persona for a user in a room to local client storage
  */
 export function persistRoomPersona(roomId: string, persona: RoomAssignedPersona): void {
-  try {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(getRoomPersonaStorageKey(roomId), JSON.stringify(persona));
-    }
-  } catch {
-    // ignore
-  }
+  safeWriteJson(getRoomPersonaStorageKey(roomId), persona);
 }
 
 /**
  * Clears saved persona when a room is deleted
  */
 export function removeRoomPersona(roomId: string): void {
-  try {
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem(getRoomPersonaStorageKey(roomId));
-    }
-  } catch {
-    // ignore
-  }
+  safeRemoveItem(getRoomPersonaStorageKey(roomId));
 }
 
 /**

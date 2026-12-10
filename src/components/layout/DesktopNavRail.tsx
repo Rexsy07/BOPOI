@@ -319,7 +319,7 @@ export const DesktopNavRail: React.FC = () => {
           type="button"
           onClick={toggleTheme}
           className="w-full px-3 py-2 rounded-xl bg-white dark:bg-[#171322] border border-[#EAE6F0] dark:border-[#262036] hover:border-[#5420F5]/40 text-xs font-bold text-[#191525] dark:text-[#F4F2FA] flex items-center justify-between transition-colors cursor-pointer"
-          aria-label="Toggle Night Campus dark mode"
+          aria-label="Toggle Dark mode"
         >
           <span className="flex items-center gap-2">
             {theme === 'dark' ? (
@@ -327,7 +327,7 @@ export const DesktopNavRail: React.FC = () => {
             ) : (
               <Sun className="w-3.5 h-3.5 text-[#FF922E]" />
             )}
-            <span>{theme === 'dark' ? 'Night Campus' : 'Crisp White'}</span>
+            <span>{theme === 'dark' ? 'Midnight Dark' : 'Crisp White'}</span>
           </span>
           <span
             className={`w-8 h-4 rounded-full p-0.5 transition-colors flex items-center ${

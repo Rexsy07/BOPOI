@@ -1,3 +1,5 @@
+import { sanitizeSafeMediaUrl, sanitizeHexColor } from './urlSanitizer.ts';
+
 export type RoomIconMode = 'image' | 'svg' | 'monogram' | 'emoji';
 export type RoomBadgeShape = 'squircle' | 'hexagon' | 'shield' | 'circle' | 'diamond';
 export type RoomBadgeGlow = 'none' | 'soft' | 'neon' | 'crest';
@@ -28,7 +30,7 @@ export interface RoomSolidColorPreset {
 export interface RoomSvgEmblemMeta {
   id: string;
   label: string;
-  group: 'Campus' | 'Night & Secrets' | 'Culture & Vibe' | 'Tech & Play' | 'Prestige';
+  group: 'Social & Vibes' | 'Night & Secrets' | 'Culture & Vibe' | 'Tech & Play' | 'Prestige';
   recommendedGradient: string;
 }
 
@@ -128,7 +130,7 @@ export const ROOM_SOLID_COLORS: RoomSolidColorPreset[] = [
   { id: 'indigo', name: 'Royal Indigo', hex: '#4F46E5' },
   { id: 'teal', name: 'Lagoon Teal', hex: '#0D9488' },
   { id: 'sky', name: 'Electric Sky', hex: '#0284C7' },
-  { id: 'amber', name: 'Campus Gold', hex: '#D97706' },
+  { id: 'amber', name: 'Amber Gold', hex: '#D97706' },
   { id: 'fuchsia', name: 'Neon Berry', hex: '#C026D3' },
   { id: 'slate', name: 'Stealth Slate', hex: '#334155' },
   { id: 'pure-light', name: 'Crisp Ivory', hex: '#FFFFFF' },
@@ -158,26 +160,26 @@ export const ROOM_GLOW_STYLES: {
 ];
 
 export const ROOM_SVG_EMBLEMS: RoomSvgEmblemMeta[] = [
-  // Campus
-  { id: 'campus-life', label: 'Academic Cap', group: 'Campus', recommendedGradient: 'electric-violet' },
-  { id: 'study-exam', label: 'Study & Books', group: 'Campus', recommendedGradient: 'indigo-storm' },
-  { id: 'your-campus', label: 'Campus Hall', group: 'Campus', recommendedGradient: 'royal-gold' },
-  { id: 'ideas-hacks', label: 'Spark Idea', group: 'Campus', recommendedGradient: 'sunset-blaze' },
-  { id: 'megaphone-voice', label: 'Campus Megaphone', group: 'Campus', recommendedGradient: 'crimson-crush' },
-  { id: 'compass-quest', label: 'Explorer Compass', group: 'Campus', recommendedGradient: 'oceanic-pulse' },
+  // Social & Vibes
+  { id: 'campus-life', label: 'Banter & Vibes', group: 'Social & Vibes', recommendedGradient: 'electric-violet' },
+  { id: 'study-exam', label: 'Deep Dive', group: 'Social & Vibes', recommendedGradient: 'indigo-storm' },
+  { id: 'your-campus', label: 'Town Hall', group: 'Social & Vibes', recommendedGradient: 'royal-gold' },
+  { id: 'ideas-hacks', label: 'Spark Idea', group: 'Social & Vibes', recommendedGradient: 'sunset-blaze' },
+  { id: 'megaphone-voice', label: 'Hot Takes', group: 'Social & Vibes', recommendedGradient: 'crimson-crush' },
+  { id: 'compass-quest', label: 'Explorer Compass', group: 'Social & Vibes', recommendedGradient: 'oceanic-pulse' },
 
   // Night & Secrets
   { id: 'midnight-chat', label: 'Midnight Moon', group: 'Night & Secrets', recommendedGradient: 'midnight-cyber' },
   { id: 'mask-secret', label: 'Secret Mask', group: 'Night & Secrets', recommendedGradient: 'obsidian-velvet' },
   { id: 'mask-owl', label: 'Night Owl', group: 'Night & Secrets', recommendedGradient: 'indigo-storm' },
-  { id: 'mask-phantom', label: 'Hostel Phantom', group: 'Night & Secrets', recommendedGradient: 'electric-violet' },
+  { id: 'mask-phantom', label: 'Midnight Phantom', group: 'Night & Secrets', recommendedGradient: 'electric-violet' },
   { id: 'vault-lock', label: 'Classified Vault', group: 'Night & Secrets', recommendedGradient: 'obsidian-velvet' },
   { id: 'eye-radar', label: 'All-Seeing Eye', group: 'Night & Secrets', recommendedGradient: 'berry-mirage' },
 
   // Culture & Vibe
   { id: 'dating-romance', label: 'Crush & Heart', group: 'Culture & Vibe', recommendedGradient: 'crimson-crush' },
   { id: 'coffee-chill', label: 'Coffee Lounge', group: 'Culture & Vibe', recommendedGradient: 'royal-gold' },
-  { id: 'hostel-dorm', label: 'Hostel & Food', group: 'Culture & Vibe', recommendedGradient: 'sunset-blaze' },
+  { id: 'hostel-dorm', label: 'Food & Hangouts', group: 'Culture & Vibe', recommendedGradient: 'sunset-blaze' },
   { id: 'music-podcasts', label: 'Headphones', group: 'Culture & Vibe', recommendedGradient: 'berry-mirage' },
   { id: 'fashion-style', label: 'Style & Drip', group: 'Culture & Vibe', recommendedGradient: 'electric-violet' },
   { id: 'vinyl-wave', label: 'Vinyl Studio', group: 'Culture & Vibe', recommendedGradient: 'obsidian-velvet' },
@@ -191,8 +193,8 @@ export const ROOM_SVG_EMBLEMS: RoomSvgEmblemMeta[] = [
   { id: 'cyber-bolt', label: 'High Voltage', group: 'Tech & Play', recommendedGradient: 'midnight-cyber' },
 
   // Prestige
-  { id: 'campus-sports', label: 'Varsity Sports', group: 'Prestige', recommendedGradient: 'emerald-aurora' },
-  { id: 'crown-royale', label: 'Varsity Crown', group: 'Prestige', recommendedGradient: 'royal-gold' },
+  { id: 'campus-sports', label: 'Sports & Play', group: 'Prestige', recommendedGradient: 'emerald-aurora' },
+  { id: 'crown-royale', label: 'Crown Royale', group: 'Prestige', recommendedGradient: 'royal-gold' },
   { id: 'flame-blaze', label: 'Hot Takes Flame', group: 'Prestige', recommendedGradient: 'sunset-blaze' },
   { id: 'trophy-cup', label: 'Champions Cup', group: 'Prestige', recommendedGradient: 'royal-gold' },
   { id: 'diamond-gem', label: 'VIP Diamond', group: 'Prestige', recommendedGradient: 'neon-mint' },
@@ -205,8 +207,8 @@ export const ROOM_EMOJI_LIBRARY: { category: string; emojis: string[] }[] = [
     emojis: ['🎭', '🤫', '👀', '🌙', '🔥', '💀', '💎', '⚡', '🕯️', '🔮', '🕶️', '👻'],
   },
   {
-    category: 'Campus & Study',
-    emojis: ['🎓', '📚', '💡', '🧠', '🏛️', '✍️', '🔬', '📐', '📣', '🏆', '🎯', '🚀'],
+    category: 'Hot Takes & Culture',
+    emojis: ['🗣️', '💡', '🧠', '🍿', '✍️', '🌶️', '📣', '🏆', '🎯', '🚀', '✨', '🪩'],
   },
   {
     category: 'Social & Lounge',
@@ -215,22 +217,32 @@ export const ROOM_EMOJI_LIBRARY: { category: string; emojis: string[] }[] = [
 ];
 
 const CATEGORY_TO_EMBLEM_ID: Record<string, string> = {
+  'banter & hot takes': 'megaphone-voice',
+  banter: 'megaphone-voice',
+  'hot takes': 'flame-blaze',
+  'polls & debates': 'megaphone-voice',
+  'anonymous q&a': 'mask-secret',
   'campus life': 'campus-life',
   'campus life & academics': 'campus-life',
-  academics: 'campus-life',
+  academics: 'study-exam',
   study: 'study-exam',
   'study & exam survival': 'study-exam',
   hostel: 'hostel-dorm',
   'hostel & dorm (food)': 'hostel-dorm',
-  lifestyle: 'hostel-dorm',
+  lifestyle: 'coffee-chill',
   coffee: 'coffee-chill',
   'coffee & chill': 'coffee-chill',
   gaming: 'gaming',
   'gaming & entertainment': 'gaming',
   music: 'music-podcasts',
   'music & podcasts': 'music-podcasts',
+  'pop culture & music': 'music-podcasts',
+  'pop culture': 'vinyl-wave',
   tech: 'tech-coding',
   'tech & coding': 'tech-coding',
+  'tech & gaming': 'tech-coding',
+  'money & hustle': 'money-finances',
+  'fashion & style': 'fashion-style',
   sports: 'campus-sports',
   'campus sports': 'campus-sports',
   midnight: 'midnight-chat',
@@ -239,6 +251,7 @@ const CATEGORY_TO_EMBLEM_ID: Record<string, string> = {
   ideas: 'ideas-hacks',
   'ideas & life hacks': 'ideas-hacks',
   dating: 'dating-romance',
+  'dating & relationships': 'dating-romance',
   'dating & romance': 'dating-romance',
   launch: 'launch-trending',
   'launch & trending': 'launch-trending',
@@ -347,15 +360,35 @@ export function parseRoomIcon(
 
   const rawIcon = (iconEmoji || '').trim();
   if (rawIcon.startsWith('img:')) {
-    mode = 'image';
-    value = rawIcon.slice(4);
+    const safeUrl = sanitizeSafeMediaUrl(rawIcon.slice(4), {
+      allowDataImage: true,
+      allowDataVideo: false,
+      allowRelativeApiMedia: true,
+    });
+    if (safeUrl) {
+      mode = 'image';
+      value = safeUrl;
+    } else {
+      mode = 'svg';
+      value = inferEmblemFromCategory(fallbackCategory, rawIcon);
+    }
   } else if (
     rawIcon.startsWith('data:image/') ||
     rawIcon.startsWith('http://') ||
     rawIcon.startsWith('https://')
   ) {
-    mode = 'image';
-    value = rawIcon;
+    const safeUrl = sanitizeSafeMediaUrl(rawIcon, {
+      allowDataImage: true,
+      allowDataVideo: false,
+      allowRelativeApiMedia: true,
+    });
+    if (safeUrl) {
+      mode = 'image';
+      value = safeUrl;
+    } else {
+      mode = 'svg';
+      value = inferEmblemFromCategory(fallbackCategory, rawIcon);
+    }
   } else if (rawIcon.startsWith('svg:')) {
     mode = 'svg';
     value = rawIcon.slice(4) || 'campus-life';
@@ -382,7 +415,7 @@ export function parseRoomIcon(
       fillType = parts[1];
     }
     if (parts[2]) {
-      fillValue = parts[2];
+      fillValue = fillType === 'solid' ? sanitizeHexColor(parts[2], '#5420F5') : parts[2].replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'frost-crystal';
     }
     if (
       parts[3] === 'squircle' ||
@@ -473,17 +506,25 @@ export function generateRandomRoomIcon(roomName?: string, category?: string): Ro
 export function dataUrlToBlob(dataUrl: string): { blob: Blob; mimeType: string; ext: string } | null {
   try {
     const cleanUrl = dataUrl.startsWith('img:') ? dataUrl.slice(4) : dataUrl;
-    if (!cleanUrl.startsWith('data:image/')) return null;
-    const parts = cleanUrl.split(',');
+    const safeUrl = sanitizeSafeMediaUrl(cleanUrl, {
+      allowDataImage: true,
+      allowDataVideo: false,
+      allowRelativeApiMedia: false,
+    });
+    if (!safeUrl || !safeUrl.startsWith('data:image/')) return null;
+    const parts = safeUrl.split(',');
     if (parts.length < 2) return null;
     const meta = parts[0];
     const base64 = parts[1];
-    const mimeMatch = meta.match(/data:(image\/[a-zA-Z0-9+.-]+);base64/);
-    const mimeType = mimeMatch ? mimeMatch[1] : 'image/webp';
+    const mimeMatch = meta.match(/data:(image\/(?:png|jpeg|jpg|webp|gif|avif));base64/i);
+    if (!mimeMatch) return null;
+    const mimeType = mimeMatch[1].toLowerCase();
     const ext = mimeType.includes('png')
       ? 'png'
       : mimeType.includes('jpeg') || mimeType.includes('jpg')
       ? 'jpg'
+      : mimeType.includes('gif')
+      ? 'gif'
       : 'webp';
 
     const binary = atob(base64);
@@ -508,8 +549,16 @@ export function dataUrlToBlob(dataUrl: string): { blob: Blob; mimeType: string; 
  */
 export function processGalleryRoomImage(file: File, targetSize = 160): Promise<string> {
   return new Promise((resolve, reject) => {
-    if (!file || !file.type.startsWith('image/')) {
-      reject(new Error('Please select a valid image file (PNG, JPG, WebP, or GIF).'));
+    const mime = (file?.type || '').toLowerCase();
+    const name = (file?.name || '').toLowerCase();
+    if (
+      !file ||
+      !mime.startsWith('image/') ||
+      mime.includes('svg') ||
+      name.endsWith('.svg') ||
+      name.endsWith('.svgz')
+    ) {
+      reject(new Error('Please select a valid raster image file (PNG, JPG, WebP, or GIF).'));
       return;
     }
 

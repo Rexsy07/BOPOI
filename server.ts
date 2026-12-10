@@ -1,27 +1,32 @@
 import 'dotenv/config';
 import express from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import {
-  redisCache,
-  REDIS_TTL,
-  getAdamicAdarCacheKey,
-  invalidateAdamicAdarGraphCache,
-} from './src/server/redisCache.ts';
-import {
-  processNewPostVectorEmbedding,
-  getOrCreateUserTowerEmbedding,
   startSupabaseVectorEdgeSubscription,
-  getVectorListenerStatus,
   getServerSupabase,
 } from './src/server/vectorEdgeListener.ts';
+import {
+  handleVectorListener,
+  handlePymk,
+  handleInvalidateGraph,
+  handleUserEmbedding,
+  handleFeedCandidates,
+  handleRetentionTelemetry,
+} from './server/retentionHandlers.ts';
 import { fetchKlipyCatalog } from './server/klipy.ts';
+import { sanitizeSafeMediaUrl, sanitizeHexColor } from './src/utils/urlSanitizer.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const ROOM_MEDIA_DIR = '/tmp/bopoi-room-media';
+const ROOM_MEDIA_DIR = path.resolve('/tmp/bopoi-room-media');
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SAFE_USERNAME_REGEX = /^[a-zA-Z0-9_]{1,40}$/;
 
 try {
   if (!fs.existsSync(ROOM_MEDIA_DIR)) {
@@ -31,507 +36,460 @@ try {
   // Ignore if read-only fs
 }
 
+interface AuthenticatedCaller {
+  user: { id: string; email?: string };
+  profile: {
+    id: string;
+    username?: string;
+    role?: string;
+    is_admin?: boolean;
+    is_suspended?: boolean;
+  } | null;
+  isAdmin: boolean;
+  isSuspended: boolean;
+}
+
+async function authenticateRequest(
+  req: express.Request,
+  sb: SupabaseClient | null
+): Promise<AuthenticatedCaller | null> {
+  if (!sb) return null;
+  const authHeader = String(req.headers.authorization || '').trim();
+  if (!authHeader.toLowerCase().startsWith('bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token || token.length > 8192) return null;
+
+  try {
+    const { data, error } = await sb.auth.getUser(token);
+    if (error || !data?.user?.id) return null;
+
+    const { data: profile } = await sb
+      .from('profiles')
+      .select('id, username, role, is_admin, is_suspended')
+      .eq('id', data.user.id)
+      .maybeSingle();
+
+    const isAdmin = Boolean(profile?.is_admin || profile?.role === 'admin');
+    const isSuspended = Boolean(profile?.is_suspended);
+    return {
+      user: { id: data.user.id, email: data.user.email },
+      profile: profile || null,
+      isAdmin,
+      isSuspended,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedUploadMagicBytes(buf: Buffer, mime: string): boolean {
+  if (!buf || buf.length < 4) return false;
+  const headText = buf.subarray(0, 256).toString('utf8').toLowerCase().trimStart();
+  if (
+    headText.startsWith('<svg') ||
+    headText.startsWith('<?xml') ||
+    headText.startsWith('<!doctype') ||
+    headText.startsWith('<html') ||
+    headText.includes('<script')
+  ) {
+    return false;
+  }
+
+  switch (mime) {
+    case 'image/jpeg':
+    case 'image/jpg':
+      return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    case 'image/png':
+      return (
+        buf.length >= 8 &&
+        buf[0] === 0x89 &&
+        buf[1] === 0x50 &&
+        buf[2] === 0x4e &&
+        buf[3] === 0x47
+      );
+    case 'image/gif':
+      return (
+        buf.length >= 6 &&
+        (buf.subarray(0, 6).toString('ascii') === 'GIF87a' ||
+          buf.subarray(0, 6).toString('ascii') === 'GIF89a')
+      );
+    case 'image/webp':
+      return (
+        buf.length >= 12 &&
+        buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buf.subarray(8, 12).toString('ascii') === 'WEBP'
+      );
+    case 'image/avif':
+      return buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp';
+    case 'video/mp4':
+    case 'video/quicktime':
+    case 'video/x-m4v':
+    case 'video/3gpp': {
+      if (buf.length < 12) return false;
+      const box = buf.subarray(4, 8).toString('ascii');
+      return ['ftyp', 'moov', 'mdat', 'wide', 'free'].includes(box);
+    }
+    case 'video/webm':
+      return buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+    case 'video/ogg':
+      return buf.subarray(0, 4).toString('ascii') === 'OggS';
+    default:
+      return false;
+  }
+}
+
+function sanitizeRoomIconPayload(iconEmoji: string, iconBg?: string): {
+  iconEmoji: string;
+  iconBg: string;
+} | null {
+  const rawEmoji = String(iconEmoji || '').trim();
+  if (!rawEmoji || rawEmoji.length > 250000) return null;
+  if (/[\u0000-\u001F\u007F]/.test(rawEmoji)) return null;
+
+  let cleanEmoji = rawEmoji;
+  if (
+    rawEmoji.startsWith('img:') ||
+    rawEmoji.startsWith('data:') ||
+    rawEmoji.startsWith('http://') ||
+    rawEmoji.startsWith('https://') ||
+    rawEmoji.startsWith('//')
+  ) {
+    const candidate = rawEmoji.startsWith('img:') ? rawEmoji.slice(4) : rawEmoji;
+    const safeUrl = sanitizeSafeMediaUrl(candidate, {
+      allowDataImage: true,
+      allowDataVideo: false,
+      allowRelativeApiMedia: true,
+    });
+    if (!safeUrl) return null;
+    cleanEmoji = `img:${safeUrl}`;
+  } else if (
+    !/^(svg:[a-zA-Z0-9_-]{1,40}|mono:[a-zA-Z0-9]{1,4}|emoji:.{1,16})$/.test(rawEmoji) &&
+    rawEmoji.length > 16
+  ) {
+    return null;
+  }
+
+  const rawBg = String(iconBg || '#5420F5').trim();
+  let cleanBg = '#5420F5';
+  if (/^badge:v1\|(gradient|solid)\|[a-zA-Z0-9#_-]{1,32}\|[a-z]{1,16}\|[a-z]{1,16}\|#[0-9a-fA-F]{6}$/.test(rawBg)) {
+    cleanBg = rawBg;
+  } else {
+    cleanBg = sanitizeHexColor(rawBg, '#5420F5');
+  }
+
+  return { iconEmoji: cleanEmoji, iconBg: cleanBg };
+}
+
+function createRateLimiter(windowMs: number, maxRequests: number) {
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+  const timer = setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of buckets.entries()) {
+      if (v.resetAt <= now) buckets.delete(k);
+    }
+  }, 5 * 60_000);
+  if (typeof timer.unref === 'function') timer.unref();
+
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const key = `${ip}:${req.baseUrl || req.path}`;
+    const now = Date.now();
+    const existing = buckets.get(key);
+    if (!existing || existing.resetAt <= now) {
+      buckets.set(key, { count: 1, resetAt: now + windowMs });
+      next();
+      return;
+    }
+    if (existing.count >= maxRequests) {
+      res.status(429).json({ ok: false, error: 'Too many requests. Please slow down.' });
+      return;
+    }
+    existing.count += 1;
+    next();
+  };
+}
+
 async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
-  app.use(express.json({ limit: '35mb' }));
+  app.disable('x-powered-by');
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
+  const standardApiLimiter = createRateLimiter(60_000, 120);
+  const strictApiLimiter = createRateLimiter(60_000, 30);
+  const uploadJsonMiddleware = express.json({ limit: '35mb' });
+
+  app.use('/api', standardApiLimiter);
+  app.use(express.json({ limit: '1mb' }));
 
   // Start background Supabase Realtime Edge Listener for automatic post vectorization
   startSupabaseVectorEdgeSubscription();
 
   // ==========================================================================
-  // 1. VECTOR GENERATION EDGE LISTENER ENDPOINT (Google Gemini API)
-  // Triggered automatically whenever a user creates a new social post/poll/confession
+  // 1. VECTOR GENERATION & AI ENRICHMENT EDGE LISTENER ENDPOINT
   // ==========================================================================
-  app.post('/api/edge/vector-listener', async (req, res) => {
-    try {
-      const { postId, type, category, title, content, hashtags, authorCampus } = req.body || {};
-      if (!postId || !content) {
-        res.status(400).json({ error: 'postId and content are required' });
-        return;
-      }
-
-      const result = await processNewPostVectorEmbedding({
-        postId: String(postId),
-        type,
-        category,
-        title,
-        content: String(content),
-        hashtags: Array.isArray(hashtags) ? hashtags : [],
-        authorCampus,
-      });
-
-      res.json({
-        ok: true,
-        postId: result.postId,
-        dimensions: result.dimensions,
-        model: result.model,
-        persistedToSupabase: result.persistedToSupabase,
-        cachedInRedis: result.cachedInRedis,
-        embedding: result.embedding,
-      });
-    } catch (err: any) {
-      res.status(500).json({
-        error: err?.message || 'Vector generation listener failed',
-      });
-    }
+  app.post('/api/edge/vector-listener', strictApiLimiter, (req, res) => {
+    void handleVectorListener(req, res);
   });
 
   // ==========================================================================
   // 2. REDIS-CACHED ADAMIC-ADAR 2-HOP GRAPH RECOMMENDATION ENDPOINT
-  // Minimizes real-time Supabase RPC/query consumption via L1/Redis caching
   // ==========================================================================
-  app.post('/api/retention/pymk', async (req, res) => {
-    try {
-      const {
-        userId,
-        username,
-        campusId = 'Chrisland University',
-        edges = [],
-        profiles = [],
-        forceRefresh = false,
-      } = req.body || {};
-
-      const cacheKey = getAdamicAdarCacheKey(userId || username || 'guest', campusId);
-
-      if (!forceRefresh) {
-        const cached = await redisCache.get<any[]>(cacheKey);
-        if (cached) {
-          res.json({
-            ok: true,
-            source: 'redis-cache',
-            cacheKey,
-            candidates: cached,
-            telemetry: redisCache.getTelemetry(),
-          });
-          return;
-        }
-      }
-
-      const sb = getServerSupabase();
-      let scoredCandidates: any[] = [];
-
-      // Attempt Supabase RPC first if valid UUID
-      if (sb && userId && /^[0-9a-f-]{36}$/i.test(String(userId))) {
-        const { data: rpcRows, error: rpcErr } = await sb.rpc('compute_adamic_adar_candidates', {
-          p_user_id: userId,
-          p_campus_id: campusId,
-        });
-
-        if (!rpcErr && Array.isArray(rpcRows) && rpcRows.length > 0) {
-          scoredCandidates = rpcRows.map((profile: any) => {
-            let finalGraphScore = parseFloat(String(profile.adamic_adar_score || 0));
-            if (profile.is_following_user) {
-              finalGraphScore *= 2.5;
-            }
-            return {
-              ...profile,
-              finalScore: Number(finalGraphScore.toFixed(4)),
-            };
-          });
-        }
-      }
-
-      // Compute Adamic-Adar 2-hop closure over the live edge matrix if RPC returned empty
-      if (scoredCandidates.length === 0 && Array.isArray(profiles) && profiles.length > 0) {
-        const normMe = String(username || userId || '').toLowerCase();
-        const myDirectFollows = new Set<string>();
-        const followersOfMe = new Set<string>();
-        const outNeighbors = new Map<string, Set<string>>();
-
-        for (const e of edges) {
-          const f = String(e.followerUsername || e.followerId || '').toLowerCase();
-          const t = String(e.followingUsername || e.followingId || '').toLowerCase();
-          if (!f || !t || f === t) continue;
-
-          if (!outNeighbors.has(f)) outNeighbors.set(f, new Set());
-          outNeighbors.get(f)!.add(t);
-
-          if (f === normMe || (userId && e.followerId === userId)) {
-            myDirectFollows.add(t);
-          }
-          if (t === normMe || (userId && e.followingId === userId)) {
-            followersOfMe.add(f);
-          }
-        }
-
-        const adamicScores = new Map<string, { score: number; mutuals: string[] }>();
-
-        for (const mutualNode of myDirectFollows) {
-          const secondHopSet = outNeighbors.get(mutualNode);
-          if (!secondHopSet) continue;
-          const outDegree = Math.max(2, secondHopSet.size);
-          const weight = 1.0 / Math.log(outDegree + 1);
-
-          for (const targetNode of secondHopSet) {
-            if (targetNode === normMe || myDirectFollows.has(targetNode)) continue;
-            const current = adamicScores.get(targetNode) || { score: 0, mutuals: [] };
-            current.score += weight;
-            if (!current.mutuals.includes(mutualNode)) {
-              current.mutuals.push(mutualNode);
-            }
-            adamicScores.set(targetNode, current);
-          }
-        }
-
-        scoredCandidates = profiles
-          .filter((p: any) => {
-            const uLower = String(p.username || '').toLowerCase();
-            return uLower && uLower !== normMe && !myDirectFollows.has(uLower);
-          })
-          .map((p: any) => {
-            const uLower = String(p.username || '').toLowerCase();
-            const graphEntry = adamicScores.get(uLower);
-            const baseAdamic = graphEntry ? graphEntry.score : 0.15;
-            const sameCampusBoost =
-              p.campus &&
-              campusId &&
-              String(p.campus).toLowerCase() === String(campusId).toLowerCase()
-                ? 0.45
-                : 0.1;
-            const verifiedBoost = p.isVerified ? 0.2 : 0;
-            const popularityPrior = Math.log10(Math.max(1, (p.followersCount || 0) + 1)) * 0.12;
-            const isFollowingUser = followersOfMe.has(uLower);
-
-            let finalScore = baseAdamic + sameCampusBoost + verifiedBoost + popularityPrior;
-            if (isFollowingUser) {
-              finalScore *= 2.5;
-            }
-
-            return {
-              ...p,
-              adamicAdarScore: Number(baseAdamic.toFixed(4)),
-              mutualCount: graphEntry?.mutuals.length || 0,
-              mutualUsernames: graphEntry?.mutuals.slice(0, 3) || [],
-              isFollowingYou: isFollowingUser,
-              finalScore: Number(finalScore.toFixed(4)),
-            };
-          })
-          .sort((a: any, b: any) => b.finalScore - a.finalScore)
-          .slice(0, 50);
-      }
-
-      // Store in Redis Cache with TTL (180 seconds)
-      await redisCache.setex(cacheKey, REDIS_TTL.ADAMIC_ADAR_GRAPH_SECONDS, scoredCandidates);
-
-      res.json({
-        ok: true,
-        source: 'computed-and-cached',
-        cacheKey,
-        candidates: scoredCandidates,
-        telemetry: redisCache.getTelemetry(),
-      });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'PYMK graph computation failed' });
-    }
+  app.post('/api/retention/pymk', (req, res) => {
+    void handlePymk(req, res);
   });
 
   // ==========================================================================
   // 3. REDIS GRAPH CACHE INVALIDATION ENDPOINT
   // ==========================================================================
-  app.post('/api/retention/invalidate-graph', async (req, res) => {
-    const { userId, username } = req.body || {};
-    const removedById = userId ? await invalidateAdamicAdarGraphCache(String(userId)) : 0;
-    const removedByUser = username ? await invalidateAdamicAdarGraphCache(String(username)) : 0;
-    res.json({
-      ok: true,
-      invalidatedKeys: removedById + removedByUser,
-      telemetry: redisCache.getTelemetry(),
-    });
+  app.post('/api/retention/invalidate-graph', (req, res) => {
+    void handleInvalidateGraph(req, res);
   });
 
   // ==========================================================================
   // 4. USER TOWER EMBEDDING & 768-DIM TWO-TOWER CANDIDATE RETRIEVAL ENDPOINTS
   // ==========================================================================
-  app.post('/api/retention/user-embedding', async (req, res) => {
-    try {
-      const { userId, campus, bio, interestTags, recentEngagedSignals } = req.body || {};
-      const embedding = await getOrCreateUserTowerEmbedding({
-        userId: String(userId || 'guest'),
-        campus,
-        bio,
-        interestTags,
-        recentEngagedSignals,
-      });
-      res.json({ ok: true, dimensions: embedding.length, embedding });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Failed to compute user embedding' });
-    }
+  app.post('/api/retention/user-embedding', (req, res) => {
+    void handleUserEmbedding(req, res);
   });
 
-  app.post('/api/retention/feed-candidates', async (req, res) => {
-    try {
-      const {
-        userId = 'guest',
-        campus = 'Chrisland University',
-        bio = '',
-        interestTags = [],
-        recentEngagedSignals = [],
-        postsSnapshot = [],
-      } = req.body || {};
-
-      // 1. Compute or fetch 768-dim User Tower vector from Redis / Gemini
-      const userEmbedding = await getOrCreateUserTowerEmbedding({
-        userId: String(userId),
-        campus: String(campus),
-        bio: String(bio),
-        interestTags: Array.isArray(interestTags) ? interestTags : [],
-        recentEngagedSignals: Array.isArray(recentEngagedSignals) ? recentEngagedSignals : [],
-      });
-
-      const signals: Record<
-        string,
-        { cosineSimilarity: number; serverImpressions?: number; serverClicks?: number }
-      > = {};
-
-      // 2. Query Supabase pgvector Two-Tower RPC (`get_personalized_candidates`) first
-      const sb = getServerSupabase();
-      if (sb) {
-        try {
-          const { data: rpcCandidates, error: rpcError } = await sb.rpc(
-            'get_personalized_candidates',
-            {
-              p_user_embedding: userEmbedding,
-              p_limit: 300,
-            }
-          );
-
-          if (!rpcError && Array.isArray(rpcCandidates)) {
-            for (const row of rpcCandidates) {
-              if (!row?.id) continue;
-              const rawSim = Number(row.cosine_similarity ?? 0.5);
-              signals[String(row.id)] = {
-                cosineSimilarity: Number(Math.min(0.99, Math.max(0.15, rawSim)).toFixed(4)),
-                serverImpressions: Number(row.impressions_count || 0),
-                serverClicks: Number(row.clicks_count || 0),
-              };
-            }
-          }
-        } catch {
-          // Fallback to server-side 768-dim vector dot product below
-        }
-      }
-
-      // 3. Compute exact 768-dim cosine similarity for any candidate posts not yet scored by RPC
-      if (Array.isArray(postsSnapshot) && postsSnapshot.length > 0) {
-        const { buildSemanticHashEmbedding768 } = await import(
-          './src/server/vectorEdgeListener.ts'
-        );
-        const { getPostEmbeddingCacheKey } = await import('./src/server/redisCache.ts');
-
-        for (const item of postsSnapshot.slice(0, 300)) {
-          if (!item?.id || signals[item.id]) continue;
-          const postId = String(item.id);
-          let postVec = await redisCache.get<number[]>(getPostEmbeddingCacheKey(postId));
-
-          if (!postVec || postVec.length !== userEmbedding.length) {
-            const compositeText = [
-              item.type ? `Type: ${item.type}` : '',
-              item.category ? `Category: ${item.category}` : '',
-              item.authorCampus ? `Campus: ${item.authorCampus}` : '',
-              item.title ? `Title: ${item.title}` : '',
-              `Content: ${item.content || ''}`,
-              Array.isArray(item.hashtags) && item.hashtags.length > 0
-                ? `Tags: ${item.hashtags.join(' ')}`
-                : '',
-            ]
-              .filter(Boolean)
-              .join(' | ');
-            postVec = buildSemanticHashEmbedding768(compositeText);
-          }
-
-          // Both userEmbedding and postVec are unit L2-normalized 768-dim vectors
-          let dot = 0;
-          const len = Math.min(userEmbedding.length, postVec.length);
-          for (let i = 0; i < len; i++) {
-            dot += userEmbedding[i] * postVec[i];
-          }
-          // Map [-1, 1] cosine similarity into [0.15, 0.99] positive ranking affinity
-          const normalizedSim = Math.min(0.99, Math.max(0.15, (dot + 1) / 2));
-          signals[postId] = {
-            cosineSimilarity: Number(normalizedSim.toFixed(4)),
-          };
-        }
-      }
-
-      res.json({
-        ok: true,
-        dimensions: userEmbedding.length,
-        scoredCount: Object.keys(signals).length,
-        signals,
-      });
-    } catch (err: any) {
-      res.status(500).json({ error: err?.message || 'Two-Tower candidate scoring failed' });
-    }
+  app.post('/api/retention/feed-candidates', (req, res) => {
+    void handleFeedCandidates(req, res);
   });
 
   // ==========================================================================
-  // 5. CACHE & VECTOR EDGE LISTENER TELEMETRY ENDPOINT
+  // 5. CACHE & VECTOR EDGE LISTENER TELEMETRY ENDPOINT (ADMIN ONLY WHEN SUPABASE ACTIVE)
   // ==========================================================================
-  app.get('/api/retention/telemetry', (_req, res) => {
-    res.json({
-      ok: true,
-      redis: redisCache.getTelemetry(),
-      vectorEdgeListener: getVectorListenerStatus(),
-    });
+  app.get('/api/retention/telemetry', (req, res) => {
+    void handleRetentionTelemetry(req, res);
   });
 
   // ==========================================================================
   // 6. ROOM PROFILE ICON DATABASE SYNC ENDPOINT
   // ==========================================================================
-  app.post('/api/rooms/sync-icon', async (req, res) => {
+  app.post('/api/rooms/sync-icon', strictApiLimiter, async (req, res) => {
     try {
       const { roomId, roomName, iconEmoji, iconBg } = req.body || {};
-      if (!iconEmoji) {
-        res.status(400).json({ ok: false, error: 'iconEmoji is required' });
+      const cleanIcon = sanitizeRoomIconPayload(iconEmoji, iconBg);
+      if (!cleanIcon) {
+        res.status(400).json({ ok: false, error: 'Valid room icon payload is required' });
         return;
       }
+
       const sb = getServerSupabase();
       if (!sb) {
         res.json({ ok: true, persisted: false });
         return;
       }
 
-      let persisted = false;
-      const isUuid = Boolean(roomId && /^[0-9a-f-]{36}$/i.test(String(roomId)));
+      const caller = await authenticateRequest(req, sb);
+      if (!caller) {
+        res.status(401).json({ ok: false, error: 'Authentication required' });
+        return;
+      }
+      if (caller.isSuspended) {
+        res.status(403).json({ ok: false, error: 'Account is suspended' });
+        return;
+      }
+
+      let targetRoom: { id: string; creator_user_id: string | null } | null = null;
+      const isUuid = Boolean(roomId && UUID_REGEX.test(String(roomId)));
 
       if (isUuid) {
-        const { data: rows, error } = await sb
+        const { data } = await sb
           .from('community_rooms')
-          .update({
-            icon_emoji: String(iconEmoji),
-            icon_bg: String(iconBg || '#5420F5'),
-          })
+          .select('id, creator_user_id')
           .eq('id', String(roomId))
-          .select('id');
-        if (!error && Array.isArray(rows) && rows.length > 0) {
-          persisted = true;
-        }
+          .maybeSingle();
+        if (data) targetRoom = data as any;
       }
 
-      if (!persisted && roomName && String(roomName).trim()) {
-        const { data: byNameRows, error: byNameErr } = await sb
+      if (!targetRoom && roomName && String(roomName).trim()) {
+        const { data } = await sb
           .from('community_rooms')
-          .update({
-            icon_emoji: String(iconEmoji),
-            icon_bg: String(iconBg || '#5420F5'),
-          })
+          .select('id, creator_user_id')
           .ilike('name', String(roomName).trim())
-          .select('id');
-        if (!byNameErr && Array.isArray(byNameRows) && byNameRows.length > 0) {
-          persisted = true;
-        }
+          .maybeSingle();
+        if (data) targetRoom = data as any;
       }
 
-      res.json({ ok: true, persisted });
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message || 'Room icon sync failed' });
+      if (!targetRoom) {
+        res.status(404).json({ ok: false, error: 'Room not found' });
+        return;
+      }
+
+      const isRoomOwner = Boolean(
+        targetRoom.creator_user_id && targetRoom.creator_user_id === caller.user.id
+      );
+      if (!isRoomOwner && !caller.isAdmin) {
+        res.status(403).json({ ok: false, error: 'Only the room creator or an admin can edit this icon' });
+        return;
+      }
+
+      const { data: rows, error } = await sb
+        .from('community_rooms')
+        .update({
+          icon_emoji: cleanIcon.iconEmoji,
+          icon_bg: cleanIcon.iconBg,
+        })
+        .eq('id', targetRoom.id)
+        .select('id');
+
+      res.json({
+        ok: true,
+        persisted: !error && Array.isArray(rows) && rows.length > 0,
+      });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Room icon sync failed' });
     }
   });
 
   // ==========================================================================
   // 7. ROOM IMAGE & VIDEO UPLOAD + STREAMING ENDPOINTS
   // ==========================================================================
-  app.post('/api/rooms/upload-media', async (req, res) => {
-    try {
-      const { dataUrl, mimeType, mediaType, roomId } = req.body || {};
-      if (!dataUrl || typeof dataUrl !== 'string') {
-        res.status(400).json({ ok: false, error: 'dataUrl is required' });
-        return;
-      }
-
-      const base64MarkerIdx = dataUrl.indexOf(';base64,');
-      if (!dataUrl.startsWith('data:') || base64MarkerIdx === -1) {
-        res.status(400).json({ ok: false, error: 'Invalid base64 dataUrl format' });
-        return;
-      }
-
-      const headerMime = dataUrl.slice(5, base64MarkerIdx).split(';')[0].trim();
-      const detectedMime = String(mimeType || headerMime || 'application/octet-stream')
-        .split(';')[0]
-        .trim()
-        .toLowerCase();
-      const base64Payload = dataUrl.slice(base64MarkerIdx + 8);
-      const buffer = Buffer.from(base64Payload, 'base64');
-
-      const resolvedType: 'image' | 'video' =
-        mediaType === 'video' || detectedMime.startsWith('video/') ? 'video' : 'image';
-
-      const extMap: Record<string, string> = {
-        'image/jpeg': 'jpg',
-        'image/jpg': 'jpg',
-        'image/png': 'png',
-        'image/webp': 'webp',
-        'image/gif': 'gif',
-        'image/avif': 'avif',
-        'image/heic': 'jpg',
-        'image/heif': 'jpg',
-        'video/mp4': 'mp4',
-        'video/webm': 'webm',
-        'video/quicktime': 'mov',
-        'video/x-m4v': 'mp4',
-        'video/ogg': 'ogv',
-        'video/3gpp': 'mp4',
-      };
-      const ext = extMap[detectedMime] || (resolvedType === 'video' ? 'mp4' : 'jpg');
-      const cleanRoom = String(roomId || 'room')
-        .replace(/[^a-zA-Z0-9_-]/g, '')
-        .slice(0, 24);
-      const fileName = `${cleanRoom}_${Date.now()}_${Math.random()
-        .toString(36)
-        .substring(2, 8)}.${ext}`;
-
-      // 1. Try uploading to Supabase Storage (`avatars` or `room-media` bucket) if configured
-      const sb = getServerSupabase();
-      if (sb) {
-        for (const bucketName of ['avatars', 'room-media']) {
-          try {
-            const storagePath = `room-media/${fileName}`;
-            const { error: upErr } = await sb.storage
-              .from(bucketName)
-              .upload(storagePath, buffer, {
-                contentType: detectedMime,
-                upsert: true,
-              });
-            if (!upErr) {
-              const { data: pubData } = sb.storage.from(bucketName).getPublicUrl(storagePath);
-              if (pubData?.publicUrl) {
-                res.json({
-                  ok: true,
-                  mediaUrl: pubData.publicUrl,
-                  mediaType: resolvedType,
-                  source: `supabase-storage:${bucketName}`,
-                });
-                return;
-              }
-            }
-          } catch {
-            // Try next bucket or fallback to local server media streaming below
+  app.post(
+    '/api/rooms/upload-media',
+    strictApiLimiter,
+    uploadJsonMiddleware,
+    async (req, res) => {
+      try {
+        const sb = getServerSupabase();
+        if (sb) {
+          const caller = await authenticateRequest(req, sb);
+          if (!caller) {
+            res.status(401).json({ ok: false, error: 'Authentication required' });
+            return;
+          }
+          if (caller.isSuspended) {
+            res.status(403).json({ ok: false, error: 'Account is suspended' });
+            return;
           }
         }
+
+        const { dataUrl, mimeType, mediaType, roomId } = req.body || {};
+        if (!dataUrl || typeof dataUrl !== 'string') {
+          res.status(400).json({ ok: false, error: 'dataUrl is required' });
+          return;
+        }
+
+        const base64MarkerIdx = dataUrl.indexOf(';base64,');
+        if (!dataUrl.startsWith('data:') || base64MarkerIdx === -1) {
+          res.status(400).json({ ok: false, error: 'Invalid base64 dataUrl format' });
+          return;
+        }
+
+        const headerMime = dataUrl.slice(5, base64MarkerIdx).split(';')[0].trim().toLowerCase();
+        const requestedMime = String(mimeType || headerMime || '')
+          .split(';')[0]
+          .trim()
+          .toLowerCase();
+        const detectedMime = headerMime || requestedMime;
+
+        const extMap: Record<string, string> = {
+          'image/jpeg': 'jpg',
+          'image/jpg': 'jpg',
+          'image/png': 'png',
+          'image/webp': 'webp',
+          'image/gif': 'gif',
+          'image/avif': 'avif',
+          'video/mp4': 'mp4',
+          'video/webm': 'webm',
+          'video/quicktime': 'mov',
+          'video/x-m4v': 'mp4',
+          'video/ogg': 'ogv',
+          'video/3gpp': 'mp4',
+        };
+
+        const ext = extMap[detectedMime];
+        if (!ext) {
+          res.status(400).json({ ok: false, error: 'Unsupported media file type' });
+          return;
+        }
+
+        const base64Payload = dataUrl.slice(base64MarkerIdx + 8);
+        const buffer = Buffer.from(base64Payload, 'base64');
+        const resolvedType: 'image' | 'video' =
+          mediaType === 'video' || detectedMime.startsWith('video/') ? 'video' : 'image';
+
+        const maxBytes = resolvedType === 'video' ? 25 * 1024 * 1024 : 12 * 1024 * 1024;
+        if (buffer.length === 0 || buffer.length > maxBytes) {
+          res.status(400).json({ ok: false, error: 'Media file exceeds size limits' });
+          return;
+        }
+
+        if (!isAllowedUploadMagicBytes(buffer, detectedMime)) {
+          res.status(400).json({ ok: false, error: 'Media file signature validation failed' });
+          return;
+        }
+
+        const cleanRoom = String(roomId || 'room')
+          .replace(/[^a-zA-Z0-9_-]/g, '')
+          .slice(0, 24) || 'room';
+        const fileName = `${cleanRoom}_${Date.now()}_${crypto.randomUUID().slice(0, 12)}.${ext}`;
+
+        // 1. Try uploading to Supabase Storage (`avatars` or `room-media` bucket) if configured
+        if (sb) {
+          for (const bucketName of ['avatars', 'room-media']) {
+            try {
+              const storagePath = `room-media/${fileName}`;
+              const { error: upErr } = await sb.storage
+                .from(bucketName)
+                .upload(storagePath, buffer, {
+                  contentType: detectedMime,
+                  upsert: true,
+                });
+              if (!upErr) {
+                const { data: pubData } = sb.storage.from(bucketName).getPublicUrl(storagePath);
+                if (pubData?.publicUrl) {
+                  res.json({
+                    ok: true,
+                    mediaUrl: pubData.publicUrl,
+                    mediaType: resolvedType,
+                    source: `supabase-storage:${bucketName}`,
+                  });
+                  return;
+                }
+              }
+            } catch {
+              // Try next bucket or fallback to local server media streaming below
+            }
+          }
+        }
+
+        // 2. Save to local server media directory and serve via `/api/rooms/media/:fileName`
+        const filePath = path.resolve(ROOM_MEDIA_DIR, fileName);
+        if (!filePath.startsWith(ROOM_MEDIA_DIR + path.sep)) {
+          res.status(400).json({ ok: false, error: 'Invalid target media path' });
+          return;
+        }
+        fs.writeFileSync(filePath, buffer);
+
+        res.json({
+          ok: true,
+          mediaUrl: `/api/rooms/media/${fileName}`,
+          mediaType: resolvedType,
+          source: 'server-media-store',
+        });
+      } catch {
+        res.status(500).json({ ok: false, error: 'Media upload failed' });
       }
-
-      // 2. Save to local server media directory and serve via `/api/rooms/media/:fileName`
-      const filePath = path.join(ROOM_MEDIA_DIR, fileName);
-      fs.writeFileSync(filePath, buffer);
-
-      res.json({
-        ok: true,
-        mediaUrl: `/api/rooms/media/${fileName}`,
-        mediaType: resolvedType,
-        source: 'server-media-store',
-      });
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message || 'Media upload failed' });
     }
-  });
+  );
 
-  app.post('/api/rooms/send-message', async (req, res) => {
+  app.post('/api/rooms/send-message', strictApiLimiter, async (req, res) => {
     try {
       const {
         roomId,
-        authorUserId,
         authorName,
         authorUsername,
         authorAvatar,
@@ -550,78 +508,107 @@ async function startServer() {
         return;
       }
 
+      const trimmedText = text.slice(0, 4000);
+      const mediaMatch = trimmedText.match(
+        /^\s*\[BOPOI_MEDIA:(image|video|gif)\|([^\]]+)\]\r?\n?([\s\S]*)$/
+      );
+      let safeText = trimmedText;
+      if (mediaMatch) {
+        const cleanMedia = sanitizeSafeMediaUrl(mediaMatch[2], {
+          allowDataImage: true,
+          allowDataVideo: true,
+          allowRelativeApiMedia: true,
+        });
+        if (!cleanMedia) {
+          res.status(400).json({ ok: false, error: 'Invalid media attachment URL' });
+          return;
+        }
+        safeText = `[BOPOI_MEDIA:${mediaMatch[1]}|${cleanMedia}]\n${mediaMatch[3] || ''}`;
+      }
+
       const sb = getServerSupabase();
-      if (!sb || !/^[0-9a-f-]{36}$/i.test(String(roomId))) {
+      if (!sb || !UUID_REGEX.test(String(roomId))) {
         res.json({ ok: true, persisted: false });
         return;
       }
 
-      const validUserUuid =
-        authorUserId && /^[0-9a-f-]{36}$/i.test(String(authorUserId))
-          ? String(authorUserId)
-          : null;
-      const validReplyUuid =
-        replyToId && /^[0-9a-f-]{36}$/i.test(String(replyToId)) ? String(replyToId) : null;
+      const caller = await authenticateRequest(req, sb);
+      if (!caller) {
+        res.status(401).json({ ok: false, error: 'Authentication required' });
+        return;
+      }
+      if (caller.isSuspended) {
+        res.status(403).json({ ok: false, error: 'Account is suspended' });
+        return;
+      }
 
-      let { data: inserted, error } = await sb
+      const { data: roomRow } = await sb
+        .from('community_rooms')
+        .select('id, is_locked, is_anonymous_only')
+        .eq('id', String(roomId))
+        .maybeSingle();
+
+      if (!roomRow) {
+        res.status(404).json({ ok: false, error: 'Room not found' });
+        return;
+      }
+      if (roomRow.is_locked && !caller.isAdmin) {
+        res.status(403).json({ ok: false, error: 'Room is locked by moderators' });
+        return;
+      }
+
+      const effectiveAnon = roomRow.is_anonymous_only ? true : Boolean(isAnonymous ?? true);
+      const validReplyUuid =
+        replyToId && UUID_REGEX.test(String(replyToId)) ? String(replyToId) : null;
+
+      const safeAuthorAvatar =
+        typeof authorAvatar === 'string' && authorAvatar.startsWith('bopoi-char:')
+          ? authorAvatar.slice(0, 500)
+          : sanitizeSafeMediaUrl(authorAvatar, { allowDataVideo: false }) || null;
+
+      const { data: inserted, error } = await sb
         .from('room_messages')
         .insert({
           room_id: String(roomId),
-          author_user_id: validUserUuid,
-          author_name: String(authorName || 'Anonymous Student'),
-          author_username: String(authorUsername || 'anon_student'),
-          author_avatar: authorAvatar || null,
-          author_campus: authorCampus || null,
-          author_mask_emoji: authorMaskEmoji || null,
-          author_alias: authorAlias || null,
-          is_anonymous: Boolean(isAnonymous ?? true),
-          text,
+          author_user_id: caller.user.id,
+          author_name: String(authorName || 'Anonymous User').slice(0, 80),
+          author_username: effectiveAnon
+            ? 'anon_user'
+            : String(caller.profile?.username || authorUsername || 'bopoi_user').slice(0, 40),
+          author_avatar: effectiveAnon ? null : safeAuthorAvatar,
+          author_campus: authorCampus ? String(authorCampus).slice(0, 80) : null,
+          author_mask_emoji: authorMaskEmoji ? String(authorMaskEmoji).slice(0, 32) : null,
+          author_alias: authorAlias ? String(authorAlias).slice(0, 80) : null,
+          is_anonymous: effectiveAnon,
+          text: safeText,
           reply_to_id: validReplyUuid,
-          reply_to_author_name: replyToAuthorName || null,
-          reply_to_text: replyToText || null,
+          reply_to_author_name: replyToAuthorName ? String(replyToAuthorName).slice(0, 80) : null,
+          reply_to_text: replyToText ? String(replyToText).slice(0, 280) : null,
         })
         .select('id')
         .single();
-
-      if (error && validUserUuid) {
-        const retry = await sb
-          .from('room_messages')
-          .insert({
-            room_id: String(roomId),
-            author_user_id: null,
-            author_name: String(authorName || 'Anonymous Student'),
-            author_username: String(authorUsername || 'anon_student'),
-            author_avatar: authorAvatar || null,
-            author_campus: authorCampus || null,
-            author_mask_emoji: authorMaskEmoji || null,
-            author_alias: authorAlias || null,
-            is_anonymous: Boolean(isAnonymous ?? true),
-            text,
-            reply_to_id: validReplyUuid,
-            reply_to_author_name: replyToAuthorName || null,
-            reply_to_text: replyToText || null,
-          })
-          .select('id')
-          .single();
-        inserted = retry.data;
-        error = retry.error;
-      }
 
       res.json({
         ok: !error && Boolean(inserted?.id),
         persisted: !error && Boolean(inserted?.id),
         id: inserted?.id || null,
       });
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message || 'Room message persist failed' });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Room message persist failed' });
     }
   });
 
   app.get('/api/rooms/media/:fileName', (req, res) => {
     try {
-      const safeName = path.basename(String(req.params.fileName || ''));
-      const filePath = path.join(ROOM_MEDIA_DIR, safeName);
-      if (!safeName || !fs.existsSync(filePath)) {
+      const rawName = String(req.params.fileName || '');
+      if (!/^[a-zA-Z0-9._-]+$/.test(rawName) || rawName.includes('..')) {
+        res.status(400).end();
+        return;
+      }
+
+      const safeName = path.basename(rawName);
+      const filePath = path.resolve(ROOM_MEDIA_DIR, safeName);
+      if (!filePath.startsWith(ROOM_MEDIA_DIR + path.sep) || !fs.existsSync(filePath)) {
         res.status(404).end();
         return;
       }
@@ -633,21 +620,43 @@ async function startServer() {
         png: 'image/png',
         webp: 'image/webp',
         gif: 'image/gif',
+        avif: 'image/avif',
         mp4: 'video/mp4',
         webm: 'video/webm',
         mov: 'video/quicktime',
         ogv: 'video/ogg',
       };
-      const contentType = mimeMap[ext] || 'application/octet-stream';
+      const contentType = mimeMap[ext];
+      if (!contentType) {
+        res.status(404).end();
+        return;
+      }
+
       const stat = fs.statSync(filePath);
       const fileSize = stat.size;
       const range = req.headers.range;
 
-      // Support HTTP byte-range requests for smooth HTML5 <video> scrubbing & playback
+      // Support HTTP byte-range requests with strict bounds validation
       if (range && contentType.startsWith('video/')) {
-        const parts = range.replace(/bytes=/, '').split('-');
-        const start = parseInt(parts[0], 10);
-        const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+        const rangeMatch = /^bytes=(\d+)-(\d*)$/.exec(String(range).trim());
+        if (!rangeMatch) {
+          res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` });
+          res.end();
+          return;
+        }
+        const start = parseInt(rangeMatch[1], 10);
+        const end = rangeMatch[2] ? parseInt(rangeMatch[2], 10) : fileSize - 1;
+        if (
+          !Number.isFinite(start) ||
+          !Number.isFinite(end) ||
+          start < 0 ||
+          end >= fileSize ||
+          start > end
+        ) {
+          res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` });
+          res.end();
+          return;
+        }
         const chunksize = end - start + 1;
         const fileStream = fs.createReadStream(filePath, { start, end });
         res.writeHead(206, {
@@ -655,6 +664,8 @@ async function startServer() {
           'Accept-Ranges': 'bytes',
           'Content-Length': chunksize,
           'Content-Type': contentType,
+          'Content-Security-Policy': "sandbox; default-src 'none'",
+          'X-Content-Type-Options': 'nosniff',
           'Cache-Control': 'public, max-age=86400',
         });
         fileStream.pipe(res);
@@ -665,6 +676,8 @@ async function startServer() {
         'Content-Length': fileSize,
         'Content-Type': contentType,
         'Accept-Ranges': 'bytes',
+        'Content-Security-Policy': "sandbox; default-src 'none'",
+        'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'public, max-age=86400',
       });
       fs.createReadStream(filePath).pipe(res);
@@ -761,49 +774,63 @@ async function startServer() {
 
   app.get('/api/reports', async (req, res) => {
     try {
-      const isAdmin = req.query.isAdmin === 'true';
-      const userId = String(req.query.userId || '').trim();
-      const username = String(req.query.username || '').trim().toLowerCase();
+      const sb = getServerSupabase();
+      const caller = sb ? await authenticateRequest(req, sb) : null;
+      if (sb && !caller) {
+        res.status(401).json({ ok: false, error: 'Authentication required' });
+        return;
+      }
+
+      const wantsAdmin = req.query.isAdmin === 'true';
+      if (sb && wantsAdmin && !caller?.isAdmin) {
+        res.status(403).json({ ok: false, error: 'Admin privileges required' });
+        return;
+      }
+
+      const effectiveUserId = sb && caller ? caller.user.id : String(req.query.userId || '').trim();
+      const effectiveUsername =
+        sb && caller
+          ? String(caller.profile?.username || '').trim().toLowerCase()
+          : String(req.query.username || '').trim().toLowerCase();
 
       const localStore = readServerReportsStore();
       let remoteRows: any[] = [];
-      const sb = getServerSupabase();
 
-      if (sb) {
+      if (sb && caller) {
         try {
-          if (isAdmin) {
+          if (wantsAdmin && caller.isAdmin) {
             const { data } = await sb
               .from('moderation_reports')
               .select('*')
               .order('created_at', { ascending: false })
               .limit(150);
             if (Array.isArray(data)) remoteRows = data.map(mapSupabaseReportRow);
-          } else if (userId || username) {
-            let query = sb
+          } else {
+            const { data } = await sb
               .from('moderation_reports')
               .select('*')
+              .eq('reporter_user_id', caller.user.id)
               .order('created_at', { ascending: false })
               .limit(100);
-            if (userId && /^[0-9a-f-]{36}$/i.test(userId) && username) {
-              query = query.or(`reporter_user_id.eq.${userId},reporter_username.ilike.${username}`);
-            } else if (userId && /^[0-9a-f-]{36}$/i.test(userId)) {
-              query = query.eq('reporter_user_id', userId);
-            } else if (username) {
-              query = query.ilike('reporter_username', username);
-            }
-            const { data } = await query;
             if (Array.isArray(data)) remoteRows = data.map(mapSupabaseReportRow);
           }
         } catch {
-          // Fall back cleanly to local server store
+          // Fall back cleanly to scoped local store
         }
       }
 
-      const filteredLocal = isAdmin
+      const isAdminView = sb ? wantsAdmin && Boolean(caller?.isAdmin) : wantsAdmin;
+      const filteredLocal = isAdminView
         ? localStore
         : localStore.filter((r) => {
-            if (userId && r.reporterUserId === userId) return true;
-            if (username && String(r.reporterUsername || '').toLowerCase() === username) return true;
+            if (effectiveUserId && r.reporterUserId === effectiveUserId) return true;
+            if (
+              effectiveUsername &&
+              SAFE_USERNAME_REGEX.test(effectiveUsername) &&
+              String(r.reporterUsername || '').toLowerCase() === effectiveUsername
+            ) {
+              return true;
+            }
             return false;
           });
 
@@ -838,47 +865,63 @@ async function startServer() {
         (a, b) => (b.createdTimestamp || 0) - (a.createdTimestamp || 0)
       );
       res.json({ ok: true, reports });
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message || 'Failed to fetch reports' });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Failed to fetch reports' });
     }
   });
 
-  app.post('/api/reports/create', async (req, res) => {
+  app.post('/api/reports/create', strictApiLimiter, async (req, res) => {
     try {
-      const report = req.body?.report;
-      if (!report || !report.id) {
+      const sb = getServerSupabase();
+      const caller = sb ? await authenticateRequest(req, sb) : null;
+      if (sb && !caller) {
+        res.status(401).json({ ok: false, error: 'Authentication required' });
+        return;
+      }
+
+      const rawReport = req.body?.report;
+      if (!rawReport || !rawReport.id) {
         res.status(400).json({ ok: false, error: 'report payload is required' });
         return;
       }
 
+      const sanitizedReport = {
+        ...rawReport,
+        id: String(rawReport.id).slice(0, 80),
+        reporterUserId: sb && caller ? caller.user.id : rawReport.reporterUserId,
+        reporterUsername:
+          sb && caller
+            ? caller.profile?.username || rawReport.reporterUsername || 'bopoi_user'
+            : String(rawReport.reporterUsername || 'bopoi_user').slice(0, 40),
+        targetType: String(rawReport.targetType || 'social_post').slice(0, 40),
+        targetId: String(rawReport.targetId || rawReport.id).slice(0, 120),
+        reason: String(rawReport.reason || 'Reported content').slice(0, 1000),
+        status: 'pending',
+      };
+
       const store = readServerReportsStore();
-      const idx = store.findIndex((r) => r.id === report.id);
+      const idx = store.findIndex((r) => r.id === sanitizedReport.id);
       if (idx >= 0) {
-        store[idx] = { ...store[idx], ...report };
+        store[idx] = { ...store[idx], ...sanitizedReport };
       } else {
-        store.unshift(report);
+        store.unshift(sanitizedReport);
       }
       writeServerReportsStore(store);
 
-      const sb = getServerSupabase();
-      let canonicalId = report.id;
-      if (sb) {
+      let canonicalId = sanitizedReport.id;
+      if (sb && caller) {
         try {
-          const validReporterUuid =
-            report.reporterUserId && /^[0-9a-f-]{36}$/i.test(String(report.reporterUserId))
-              ? String(report.reporterUserId)
-              : null;
-          const envelope = serializeEnvelope(report);
+          const envelope = serializeEnvelope(sanitizedReport);
           const { data: inserted } = await sb
             .from('moderation_reports')
             .insert({
-              ...( /^[0-9a-f-]{36}$/i.test(String(report.id)) ? { id: String(report.id) } : {}),
-              reporter_user_id: validReporterUuid,
-              reporter_username: report.reporterUsername || 'student',
-              target_type: report.targetType || 'social_post',
-              target_id: String(report.targetId || report.id),
-              reason: String(report.reason || 'Reported content'),
-              status: report.status || 'pending',
+              ...(UUID_REGEX.test(sanitizedReport.id) ? { id: sanitizedReport.id } : {}),
+              reporter_user_id: caller.user.id,
+              reporter_username: sanitizedReport.reporterUsername,
+              target_type: sanitizedReport.targetType,
+              target_id: sanitizedReport.targetId,
+              reason: sanitizedReport.reason,
+              status: 'pending',
               admin_notes: envelope,
             })
             .select('id')
@@ -893,51 +936,95 @@ async function startServer() {
       }
 
       res.json({ ok: true, id: canonicalId });
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message || 'Failed to create report' });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Failed to create report' });
     }
   });
 
-  app.post('/api/reports/message', async (req, res) => {
+  app.post('/api/reports/message', strictApiLimiter, async (req, res) => {
     try {
+      const sb = getServerSupabase();
+      const caller = sb ? await authenticateRequest(req, sb) : null;
+      if (sb && !caller) {
+        res.status(401).json({ ok: false, error: 'Authentication required' });
+        return;
+      }
+
       const { reportId, message, fullReport } = req.body || {};
       if (!reportId || !message || typeof message.text !== 'string') {
         res.status(400).json({ ok: false, error: 'reportId and message are required' });
         return;
       }
 
+      const senderRole = message.senderRole === 'moderator' ? 'moderator' : 'reporter';
+      if (sb && caller && senderRole === 'moderator' && !caller.isAdmin) {
+        res.status(403).json({ ok: false, error: 'Moderator role requires admin privileges' });
+        return;
+      }
+
+      let dbReportRow: any = null;
+      if (sb && UUID_REGEX.test(String(reportId))) {
+        const { data } = await sb
+          .from('moderation_reports')
+          .select('*')
+          .eq('id', String(reportId))
+          .maybeSingle();
+        dbReportRow = data;
+      }
+
       const store = readServerReportsStore();
       const idx = store.findIndex((r) => r.id === reportId);
+      const existingFromDb = dbReportRow ? mapSupabaseReportRow(dbReportRow) : null;
       const baseReport =
         idx >= 0
-          ? store[idx]
-          : fullReport || {
-              id: reportId,
-              targetType: 'support_ticket',
-              targetId: reportId,
-              reason: message.text,
-              status: 'pending',
-              createdAt: 'Just now',
-              createdTimestamp: Date.now(),
-              ticketMessages: [],
-            };
+          ? { ...(existingFromDb || {}), ...store[idx] }
+          : existingFromDb ||
+            (fullReport && typeof fullReport === 'object'
+              ? {
+                  ...fullReport,
+                  id: String(reportId),
+                  reporterUserId: sb && caller ? caller.user.id : fullReport.reporterUserId,
+                }
+              : null);
+
+      if (!baseReport) {
+        res.status(404).json({ ok: false, error: 'Report ticket not found' });
+        return;
+      }
+
+      if (sb && caller && !caller.isAdmin) {
+        const ownerId = dbReportRow?.reporter_user_id || baseReport.reporterUserId;
+        if (!ownerId || ownerId !== caller.user.id) {
+          res.status(403).json({ ok: false, error: 'Not authorized for this report ticket' });
+          return;
+        }
+        if (baseReport.status && baseReport.status !== 'pending') {
+          res.status(403).json({ ok: false, error: 'Cannot reply to a closed ticket' });
+          return;
+        }
+      }
+
+      const cleanMessage = {
+        ...message,
+        id: String(message.id || `rcm_${Date.now()}`).slice(0, 80),
+        reportId: String(reportId),
+        senderRole,
+        text: String(message.text).trim().slice(0, 2000),
+        createdTimestamp: Number(message.createdTimestamp) || Date.now(),
+      };
 
       const existingMsgs = Array.isArray(baseReport.ticketMessages)
         ? baseReport.ticketMessages
         : [];
-      const hasMsg = existingMsgs.some((m: any) => m.id === message.id);
-      const nextMessages = hasMsg ? existingMsgs : [...existingMsgs, message];
+      const hasMsg = existingMsgs.some((m: any) => m.id === cleanMessage.id);
+      const nextMessages = hasMsg ? existingMsgs : [...existingMsgs, cleanMessage];
       const updatedReport = {
         ...baseReport,
         ticketMessages: nextMessages,
         reporterLastReadAt:
-          message.senderRole === 'reporter'
-            ? message.createdTimestamp || Date.now()
-            : baseReport.reporterLastReadAt,
+          senderRole === 'reporter' ? cleanMessage.createdTimestamp : baseReport.reporterLastReadAt,
         moderatorLastReadAt:
-          message.senderRole === 'moderator'
-            ? message.createdTimestamp || Date.now()
-            : baseReport.moderatorLastReadAt,
+          senderRole === 'moderator' ? cleanMessage.createdTimestamp : baseReport.moderatorLastReadAt,
       };
 
       if (idx >= 0) {
@@ -947,8 +1034,7 @@ async function startServer() {
       }
       writeServerReportsStore(store);
 
-      const sb = getServerSupabase();
-      if (sb && /^[0-9a-f-]{36}$/i.test(String(reportId))) {
+      if (sb && UUID_REGEX.test(String(reportId))) {
         try {
           const envelope = serializeEnvelope(updatedReport);
           await sb
@@ -957,19 +1043,19 @@ async function startServer() {
             .eq('id', String(reportId));
 
           if (
-            message.senderRole === 'moderator' &&
+            senderRole === 'moderator' &&
             updatedReport.reporterUserId &&
-            /^[0-9a-f-]{36}$/i.test(String(updatedReport.reporterUserId))
+            UUID_REGEX.test(String(updatedReport.reporterUserId))
           ) {
             await sb.from('notifications').insert({
               recipient_user_id: String(updatedReport.reporterUserId),
               type: 'report_reply',
               title: 'Moderator replied to your ticket',
-              body: String(message.text).slice(0, 120),
+              body: cleanMessage.text.slice(0, 120),
               target_view: 'inbox',
               target_id: String(reportId),
-              actor_name: String(message.senderName || 'Campus Moderator'),
-              actor_username: String(message.senderUsername || 'moderator'),
+              actor_name: String(cleanMessage.senderName || 'Platform Moderator').slice(0, 80),
+              actor_username: String(cleanMessage.senderUsername || 'moderator').slice(0, 40),
               is_anonymous: false,
             });
           }
@@ -979,22 +1065,39 @@ async function startServer() {
       }
 
       res.json({ ok: true, report: updatedReport });
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message || 'Failed to save report message' });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Failed to save report message' });
     }
   });
 
   app.post('/api/reports/read', async (req, res) => {
     try {
-      const { reportId, viewerRole, timestamp } = req.body || {};
-      if (!reportId || !viewerRole) {
-        res.status(400).json({ ok: false, error: 'reportId and viewerRole are required' });
+      const sb = getServerSupabase();
+      const caller = sb ? await authenticateRequest(req, sb) : null;
+      if (sb && !caller) {
+        res.status(401).json({ ok: false, error: 'Authentication required' });
         return;
       }
+
+      const { reportId, viewerRole, timestamp } = req.body || {};
+      if (!reportId || (viewerRole !== 'reporter' && viewerRole !== 'moderator')) {
+        res.status(400).json({ ok: false, error: 'reportId and valid viewerRole are required' });
+        return;
+      }
+
+      if (sb && caller && viewerRole === 'moderator' && !caller.isAdmin) {
+        res.status(403).json({ ok: false, error: 'Admin privileges required' });
+        return;
+      }
+
       const ts = Number(timestamp) || Date.now();
       const store = readServerReportsStore();
       const idx = store.findIndex((r) => r.id === reportId);
       if (idx >= 0) {
+        if (sb && caller && !caller.isAdmin && store[idx].reporterUserId !== caller.user.id) {
+          res.status(403).json({ ok: false, error: 'Not authorized for this report' });
+          return;
+        }
         store[idx] = {
           ...store[idx],
           ...(viewerRole === 'reporter' ? { reporterLastReadAt: ts } : { moderatorLastReadAt: ts }),
@@ -1002,16 +1105,27 @@ async function startServer() {
         writeServerReportsStore(store);
       }
       res.json({ ok: true });
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message || 'Failed to mark report read' });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Failed to mark report read' });
     }
   });
 
-  app.post('/api/reports/resolve', async (req, res) => {
+  app.post('/api/reports/resolve', strictApiLimiter, async (req, res) => {
     try {
+      const sb = getServerSupabase();
+      const caller = sb ? await authenticateRequest(req, sb) : null;
+      if (sb && !caller) {
+        res.status(401).json({ ok: false, error: 'Authentication required' });
+        return;
+      }
+      if (sb && !caller?.isAdmin) {
+        res.status(403).json({ ok: false, error: 'Admin privileges required' });
+        return;
+      }
+
       const { reportId, status, systemMessage, adminNotes, fullReport } = req.body || {};
-      if (!reportId || !status) {
-        res.status(400).json({ ok: false, error: 'reportId and status are required' });
+      if (!reportId || !['pending', 'resolved', 'dismissed'].includes(String(status))) {
+        res.status(400).json({ ok: false, error: 'reportId and valid status are required' });
         return;
       }
 
@@ -1028,8 +1142,9 @@ async function startServer() {
 
       const updatedReport = {
         ...baseReport,
-        status,
-        adminNotes: adminNotes ?? baseReport.adminNotes,
+        status: String(status),
+        adminNotes:
+          typeof adminNotes === 'string' ? adminNotes.slice(0, 1000) : baseReport.adminNotes,
         resolvedAt: 'Just now',
         ticketMessages: nextMessages,
       };
@@ -1041,14 +1156,13 @@ async function startServer() {
       }
       writeServerReportsStore(store);
 
-      const sb = getServerSupabase();
-      if (sb && /^[0-9a-f-]{36}$/i.test(String(reportId))) {
+      if (sb && UUID_REGEX.test(String(reportId))) {
         try {
           const envelope = serializeEnvelope(updatedReport);
           await sb
             .from('moderation_reports')
             .update({
-              status,
+              status: String(status),
               admin_notes: envelope,
               resolved_at: new Date().toISOString(),
             })
@@ -1056,18 +1170,19 @@ async function startServer() {
 
           if (
             updatedReport.reporterUserId &&
-            /^[0-9a-f-]{36}$/i.test(String(updatedReport.reporterUserId))
+            UUID_REGEX.test(String(updatedReport.reporterUserId))
           ) {
             await sb.from('notifications').insert({
               recipient_user_id: String(updatedReport.reporterUserId),
               type: 'report_status_updated',
               title: `Ticket marked as ${status}`,
-              body:
+              body: String(
                 systemMessage?.text ||
-                `Campus Moderation updated your report status to ${status}.`,
+                  `Bopoi Moderation updated your report status to ${status}.`
+              ).slice(0, 200),
               target_view: 'inbox',
               target_id: String(reportId),
-              actor_name: 'Campus Moderation',
+              actor_name: 'Bopoi Moderation',
               actor_username: 'moderator',
               is_anonymous: false,
             });
@@ -1078,8 +1193,8 @@ async function startServer() {
       }
 
       res.json({ ok: true, report: updatedReport });
-    } catch (err: any) {
-      res.status(500).json({ ok: false, error: err?.message || 'Failed to resolve report' });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Failed to resolve report' });
     }
   });
 
@@ -1090,7 +1205,7 @@ async function startServer() {
     try {
       const page = Math.max(1, Number(req.query.page) || 1);
       const perPage = Math.min(36, Math.max(6, Number(req.query.per_page) || 24));
-      const customerId = String(req.query.customer_id || 'bopoi_campus_student').slice(0, 64);
+      const customerId = String(req.query.customer_id || 'bopoi_social_user').slice(0, 64);
 
       const result = await fetchKlipyCatalog({
         mode: 'trending',
@@ -1099,11 +1214,11 @@ async function startServer() {
         customerId,
       });
       res.status(result.status).json(result);
-    } catch (err: any) {
+    } catch {
       res.status(500).json({
         ok: false,
         configured: Boolean((process.env.KLIPY_API_KEY || '').trim()),
-        error: err?.message || 'Failed to fetch trending GIFs',
+        error: 'Failed to fetch trending GIFs',
         items: [],
       });
     }
@@ -1114,7 +1229,7 @@ async function startServer() {
       const q = String(req.query.q || '').trim();
       const page = Math.max(1, Number(req.query.page) || 1);
       const perPage = Math.min(36, Math.max(6, Number(req.query.per_page) || 24));
-      const customerId = String(req.query.customer_id || 'bopoi_campus_student').slice(0, 64);
+      const customerId = String(req.query.customer_id || 'bopoi_social_user').slice(0, 64);
 
       const result = await fetchKlipyCatalog({
         mode: q ? 'search' : 'trending',
@@ -1124,11 +1239,11 @@ async function startServer() {
         customerId,
       });
       res.status(result.status).json(result);
-    } catch (err: any) {
+    } catch {
       res.status(500).json({
         ok: false,
         configured: Boolean((process.env.KLIPY_API_KEY || '').trim()),
-        error: err?.message || 'Failed to search GIFs',
+        error: 'Failed to search GIFs',
         items: [],
       });
     }
@@ -1136,6 +1251,99 @@ async function startServer() {
 
   // Mount Vite dev server middleware or static production build
   if (process.env.NODE_ENV !== 'production') {
+    app.use('/node_modules/.vite/deps', (req, res, next) => {
+      if (req.method !== 'GET' || !req.path.endsWith('.js')) {
+        next();
+        return;
+      }
+
+      const chunks: Buffer[] = [];
+      const origWrite = res.write.bind(res);
+      const origEnd = res.end.bind(res);
+      let bypassed = false;
+
+      (res as any).write = (chunk: any, encoding?: any, cb?: any) => {
+        if (bypassed) return origWrite(chunk, encoding, cb);
+        if (res.statusCode !== 200) {
+          bypassed = true;
+          return origWrite(chunk, encoding, cb);
+        }
+        if (chunk) {
+          chunks.push(
+            Buffer.isBuffer(chunk)
+              ? chunk
+              : Buffer.from(chunk, typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8')
+          );
+        }
+        if (typeof encoding === 'function') encoding();
+        else if (typeof cb === 'function') cb();
+        return true;
+      };
+
+      (res as any).end = (chunk?: any, encoding?: any, cb?: any) => {
+        if (typeof chunk === 'function') {
+          cb = chunk;
+          chunk = undefined;
+        } else if (typeof encoding === 'function') {
+          cb = encoding;
+          encoding = undefined;
+        }
+
+        if (bypassed) return origEnd(chunk, encoding, cb);
+
+        if (chunk) {
+          chunks.push(
+            Buffer.isBuffer(chunk)
+              ? chunk
+              : Buffer.from(chunk, typeof encoding === 'string' ? (encoding as BufferEncoding) : 'utf8')
+          );
+        }
+
+        const fullBuf = chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0);
+        const contentType = String(res.getHeader('content-type') || '');
+        const hasEncoding = Boolean(res.getHeader('content-encoding'));
+
+        if (
+          res.statusCode !== 200 ||
+          fullBuf.length === 0 ||
+          hasEncoding ||
+          !contentType.includes('javascript')
+        ) {
+          return origEnd(fullBuf.length > 0 ? fullBuf : undefined, cb);
+        }
+
+        let payload = fullBuf;
+        const marker = Buffer.from('\n//# sourceMappingURL=data:');
+        const markerIdx = fullBuf.lastIndexOf(marker);
+        if (markerIdx >= 0) {
+          const afterMarker = fullBuf.indexOf(10, markerIdx + marker.length);
+          if (afterMarker === -1) {
+            payload = fullBuf.subarray(0, markerIdx);
+          }
+        }
+
+        const acceptEncoding = String(req.headers['accept-encoding'] || '');
+        if (acceptEncoding.includes('gzip') && payload.length > 1024) {
+          try {
+            const gz = zlib.gzipSync(payload, { level: 6 });
+            res.setHeader('Content-Encoding', 'gzip');
+            res.setHeader('Vary', 'Accept-Encoding');
+            res.setHeader('Content-Length', String(gz.length));
+            res.removeHeader('etag');
+            return origEnd(gz, cb);
+          } catch {
+            // Fall back to uncompressed stripped payload
+          }
+        }
+
+        res.setHeader('Content-Length', String(payload.length));
+        res.removeHeader('etag');
+        return origEnd(payload, cb);
+      };
+
+      next();
+    });
+
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

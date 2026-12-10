@@ -13,6 +13,7 @@ import {
 import { SocialComment, SocialPost } from '../../types/index.ts';
 import { useBopoi } from '../../context/BopoiContext.tsx';
 import { rankCommentsByWilsonScore } from '../../lib/supabase.ts';
+import { sanitizeSafeMediaUrl } from '../../utils/urlSanitizer.ts';
 import { BopoiAnonymousAvatar } from '../brand/BopoiAnonymousAvatar.tsx';
 import { MentionText } from '../ui/MentionText.tsx';
 import { MentionAutocompleteDropdown } from './MentionAutocompleteDropdown.tsx';
@@ -61,7 +62,7 @@ export const SocialCommentsThread: React.FC<SocialCommentsThreadProps> = ({
   const verifiedUsernameSet = useMemo(() => {
     const set = new Set<string>();
     for (const u of accounts || []) {
-      if (u.isVerified || u.isCreator) set.add(u.username.toLowerCase());
+      if ((u.isVerified || u.isCreator) && u.username) set.add(u.username.toLowerCase());
     }
     return set;
   }, [accounts]);
@@ -353,8 +354,8 @@ export const SocialCommentsThread: React.FC<SocialCommentsThreadProps> = ({
                         {!comment.isAnonymous &&
                           !post?.isAnonymous &&
                           post?.authorUsername &&
-                          comment.authorUsername?.toLowerCase() ===
-                            post.authorUsername.toLowerCase() && (
+                          (comment.authorUsername || '').toLowerCase() ===
+                            (post.authorUsername || '').toLowerCase() && (
                             <span className="text-[11px] font-black text-[#5420F5] dark:text-[#B9A7FF] shrink-0">
                               · Author
                             </span>
@@ -535,8 +536,8 @@ export const SocialCommentsThread: React.FC<SocialCommentsThreadProps> = ({
                                 {!reply.isAnonymous &&
                                   !post?.isAnonymous &&
                                   post?.authorUsername &&
-                                  reply.authorUsername?.toLowerCase() ===
-                                    post.authorUsername.toLowerCase() && (
+                                  (reply.authorUsername || '').toLowerCase() ===
+                                    (post.authorUsername || '').toLowerCase() && (
                                     <span className="text-[10px] font-black text-[#5420F5] dark:text-[#B9A7FF] shrink-0">
                                       · Author
                                     </span>
@@ -662,33 +663,41 @@ export const SocialCommentsThread: React.FC<SocialCommentsThreadProps> = ({
             </div>
           )}
 
-          {pendingGif && (
-            <div className="bg-[#FAF9FC] dark:bg-[#171322] border border-[#EAE6F0] dark:border-[#262036] rounded-2xl p-2 px-3 flex items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <img
-                  src={pendingGif.mediaUrl}
-                  alt={pendingGif.title}
-                  className="w-10 h-10 rounded-xl object-cover border border-[#EAE6F0] dark:border-[#262036] shrink-0"
-                />
-                <div className="min-w-0">
-                  <span className="text-[11px] font-black text-[#5420F5] dark:text-[#B9A7FF]">
-                    GIF Attached
-                  </span>
-                  <p className="text-[11px] text-[#706B7D] dark:text-[#9E97B3] truncate">
-                    Add a comment or send GIF now
-                  </p>
+          {pendingGif && (() => {
+            const safePendingUrl = sanitizeSafeMediaUrl(pendingGif.mediaUrl, {
+              allowDataImage: true,
+              allowDataVideo: false,
+            });
+            if (!safePendingUrl) return null;
+            return (
+              <div className="bg-[#FAF9FC] dark:bg-[#171322] border border-[#EAE6F0] dark:border-[#262036] rounded-2xl p-2 px-3 flex items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <img
+                    src={safePendingUrl}
+                    alt={pendingGif.title}
+                    referrerPolicy="no-referrer"
+                    className="w-10 h-10 rounded-xl object-cover border border-[#EAE6F0] dark:border-[#262036] shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <span className="text-[11px] font-black text-[#5420F5] dark:text-[#B9A4FF]">
+                      GIF Attached
+                    </span>
+                    <p className="text-[11px] text-[#706B7D] dark:text-[#9E97B3] truncate">
+                      Add a comment or send GIF now
+                    </p>
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setPendingGif(null)}
+                  className="p-2 rounded-full hover:bg-rose-50 dark:hover:bg-rose-950/30 text-[#706B7D] dark:text-[#9E97B3] hover:text-rose-600 cursor-pointer shrink-0"
+                  title="Remove GIF"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setPendingGif(null)}
-                className="p-2 rounded-full hover:bg-rose-50 dark:hover:bg-rose-950/30 text-[#706B7D] dark:text-[#9E97B3] hover:text-rose-600 cursor-pointer shrink-0"
-                title="Remove GIF"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
+            );
+          })()}
 
           {isLoggedIn ? (
             <form

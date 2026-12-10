@@ -294,16 +294,16 @@ DROP POLICY IF EXISTS "Authenticated users can create rooms" ON public.community
 DROP POLICY IF EXISTS "Authenticated users can create community rooms" ON public.community_rooms;
 CREATE POLICY "Authenticated users can create community rooms"
   ON public.community_rooms FOR INSERT
-  WITH CHECK (creator_user_id IS NULL OR auth.uid() = creator_user_id);
+  WITH CHECK (auth.uid() IS NOT NULL AND auth.uid() = creator_user_id);
 
 DROP POLICY IF EXISTS "Users can update room icons and metadata" ON public.community_rooms;
 DROP POLICY IF EXISTS "Creators can update community rooms" ON public.community_rooms;
 CREATE POLICY "Users can update room icons and metadata"
   ON public.community_rooms FOR UPDATE
-  USING (creator_user_id IS NULL OR auth.uid() = creator_user_id OR public.is_admin())
-  WITH CHECK (creator_user_id IS NULL OR auth.uid() = creator_user_id OR public.is_admin());
+  USING (auth.uid() IS NOT NULL AND (auth.uid() = creator_user_id OR public.is_admin()))
+  WITH CHECK (auth.uid() IS NOT NULL AND (auth.uid() = creator_user_id OR public.is_admin()));
 
--- Atomic RPC for updating room profile icon (gallery image / badge)
+-- Atomic RPC for updating room profile icon (creator or admin only)
 CREATE OR REPLACE FUNCTION public.update_community_room_icon(
   p_room_id uuid,
   p_icon_emoji text,
@@ -313,7 +313,23 @@ RETURNS boolean
 LANGUAGE plpgsql
 SECURITY DEFINER SET search_path = public
 AS $$
+DECLARE
+  v_uid uuid := auth.uid();
+  v_room public.community_rooms%ROWTYPE;
 BEGIN
+  IF v_uid IS NULL OR public.is_user_suspended() THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+
+  SELECT * INTO v_room FROM public.community_rooms WHERE id = p_room_id;
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+
+  IF v_room.creator_user_id IS DISTINCT FROM v_uid AND NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Unauthorized: Only the room creator or an admin can update room icons';
+  END IF;
+
   UPDATE public.community_rooms
   SET icon_emoji = p_icon_emoji,
       icon_bg = COALESCE(NULLIF(TRIM(p_icon_bg), ''), icon_bg)

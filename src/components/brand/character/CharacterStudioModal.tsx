@@ -29,7 +29,7 @@ interface CharacterBuilderProps {
 
 export const CharacterBuilderPanel: React.FC<CharacterBuilderProps> = ({
   initialValue,
-  fallbackSeed = 'bopoi_student',
+  fallbackSeed = 'bopoi_user',
   onChange,
   compact = false,
   hideTopCard = false,
@@ -66,7 +66,7 @@ export const CharacterBuilderPanel: React.FC<CharacterBuilderProps> = ({
     { id: 'hair-headgear', label: 'Hair & Caps' },
     { id: 'eyes-vibe', label: 'Expression' },
     { id: 'eyewear', label: 'Shades' },
-    { id: 'outfit', label: 'Campus Fit' },
+    { id: 'outfit', label: 'Street Fit' },
   ];
 
   return (
@@ -88,11 +88,11 @@ export const CharacterBuilderPanel: React.FC<CharacterBuilderProps> = ({
               <div className="flex items-center gap-1.5">
                 <SparklePolishIcon size={16} />
                 <span className="text-xs font-extrabold text-[#191525] truncate">
-                  Custom 3D Campus Character
+                  Custom 3D Character
                 </span>
               </div>
               <p className="text-[11px] text-[#706B7D] mt-0.5 leading-snug">
-                Mix skin tones, hairstyles, headgear, moods, shades, and campus fits.
+                Mix skin tones, hairstyles, headgear, moods, shades, and street fits.
               </p>
             </div>
           </div>
@@ -340,7 +340,7 @@ export const CharacterBuilderPanel: React.FC<CharacterBuilderProps> = ({
         {activeTab === 'outfit' && (
           <div>
             <label className="block text-[11px] font-extrabold text-[#191525] mb-2">
-              Campus Hoodie &amp; Varsity Fit
+              Hoodies &amp; Varsity Fits
             </label>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {OUTFIT_OPTIONS.map((fit) => {
@@ -387,7 +387,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
   isOpen,
   onClose,
   currentValue,
-  fallbackSeed = 'bopoi_student',
+  fallbackSeed = 'bopoi_user',
   onSave,
 }) => {
   const [draftUri, setDraftUri] = useState<string>(() =>
@@ -417,7 +417,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
               Character Studio
             </h3>
             <p className="text-xs text-[#706B7D]">
-              Design your unique 3D campus identity — no real photos needed
+              Design your unique 3D persona — no real photos needed
             </p>
           </div>
           <button

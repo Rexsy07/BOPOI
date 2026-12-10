@@ -197,7 +197,9 @@ export const HomeView: React.FC = () => {
         seen.add(p.id);
         const isMine =
           (user.id && p.authorUserId === user.id) ||
-          (!p.isAnonymous && p.authorUsername.toLowerCase() === myLower);
+          (!p.isAnonymous &&
+            Boolean(myLower) &&
+            (p.authorUsername || '').toLowerCase() === myLower);
         if (!isMine && Date.now() - p.createdTimestamp < 120000) {
           added += 1;
         }
@@ -254,7 +256,10 @@ export const HomeView: React.FC = () => {
     return (campusAnnouncements || []).filter((a) => {
       if (!a.isActive) return false;
       if (!a.campus || a.campus === 'All Campuses') return true;
-      return user?.campus && a.campus.toLowerCase() === user.campus.toLowerCase();
+      return (
+        Boolean(user?.campus) &&
+        (a.campus || '').toLowerCase() === (user.campus || '').toLowerCase()
+      );
     });
   }, [campusAnnouncements, user?.campus]);
 
@@ -287,7 +292,7 @@ export const HomeView: React.FC = () => {
   const verifiedUsernameSet = useMemo(() => {
     const set = new Set<string>();
     for (const u of accounts || []) {
-      if (u.isVerified || u.isCreator) {
+      if ((u.isVerified || u.isCreator) && u.username) {
         set.add(u.username.toLowerCase());
       }
     }
@@ -300,13 +305,15 @@ export const HomeView: React.FC = () => {
     followEdges.forEach((e) => {
       if (
         (user.id && e.followerId === user.id) ||
-        (myLower && e.followerUsername.toLowerCase() === myLower)
+        (myLower && (e.followerUsername || '').toLowerCase() === myLower)
       ) {
-        followedUsernames.add(e.followingUsername.toLowerCase());
+        if (e.followingUsername) {
+          followedUsernames.add(e.followingUsername.toLowerCase());
+        }
       }
     });
     creators.forEach((c) => {
-      if (c.isFollowing) followedUsernames.add(c.username.toLowerCase());
+      if (c.isFollowing && c.username) followedUsernames.add(c.username.toLowerCase());
     });
 
     const preferredCategories = new Set<string>();
@@ -338,7 +345,9 @@ export const HomeView: React.FC = () => {
     return pool
       .filter(
         (c) =>
-          c.username.toLowerCase() !== myLower && !isFollowingUser(c.username)
+          Boolean(c.username) &&
+          (c.username || '').toLowerCase() !== myLower &&
+          !isFollowingUser(c.username)
       )
       .slice(0, 4);
   }, [user.id, user.username, user.campus, followEdges, creators, socialPosts, isFollowingUser]);

@@ -70,8 +70,8 @@ export const FollowListModal: React.FC<FollowListModalProps> = ({
   );
 
   const myFollowersUsernameSet = useMemo(() => {
-    const myFollowers = getFollowersForUser(user.username);
-    return new Set(myFollowers.map((f) => f.username.toLowerCase()));
+    const myFollowers = getFollowersForUser(user.username || '');
+    return new Set(myFollowers.map((f) => (f.username || '').toLowerCase()).filter(Boolean));
   }, [getFollowersForUser, user.username]);
 
   const currentList = activeTab === 'followers' ? followersList : followingList;
@@ -81,8 +81,8 @@ export const FollowListModal: React.FC<FollowListModalProps> = ({
     if (!q) return currentList;
     return currentList.filter(
       (person) =>
-        person.name.toLowerCase().includes(q) ||
-        person.username.toLowerCase().includes(q) ||
+        (person.name || '').toLowerCase().includes(q) ||
+        (person.username || '').toLowerCase().includes(q) ||
         (person.campus && person.campus.toLowerCase().includes(q)) ||
         (person.bio && person.bio.toLowerCase().includes(q))
     );
@@ -90,7 +90,7 @@ export const FollowListModal: React.FC<FollowListModalProps> = ({
 
   if (!isOpen) return null;
 
-  const isMe = targetUsername.toLowerCase() === (user.username || '').toLowerCase();
+  const isMe = (targetUsername || '').toLowerCase() === (user.username || '').toLowerCase();
 
   return (
     <div
@@ -248,10 +248,12 @@ export const FollowListModal: React.FC<FollowListModalProps> = ({
             </div>
           ) : (
             filteredList.map((person) => {
+              const personUsernameLower = (person.username || '').toLowerCase();
               const isPersonMe =
-                person.username.toLowerCase() === (user.username || '').toLowerCase();
+                Boolean(personUsernameLower) &&
+                personUsernameLower === (user.username || '').toLowerCase();
               const amFollowingPerson = isFollowingUser(person.username);
-              const followsMe = myFollowersUsernameSet.has(person.username.toLowerCase());
+              const followsMe = Boolean(personUsernameLower && myFollowersUsernameSet.has(personUsernameLower));
 
               return (
                 <div

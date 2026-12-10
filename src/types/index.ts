@@ -9,8 +9,9 @@ export interface UserProfile {
   followersCount: number;
   followingCount: number;
   campus?: string;
+  interestTags?: string[];
   customPrompt?: string;
-  role?: 'student' | 'creator' | 'moderator' | 'admin';
+  role?: 'member' | 'student' | 'creator' | 'moderator' | 'admin';
   isAdmin?: boolean;
   isVerified?: boolean;
   isCreator?: boolean;
@@ -129,7 +130,7 @@ export interface SocialPost {
   authorUserId?: string;
   authorIsVerified?: boolean;
   isAnonymous: boolean;
-  category?: string; // 'Love' | 'School' | 'Life' | 'Fun' | 'Relationships' | 'Tech' | 'Campus Life'
+  category?: string; // 'Banter & Hot Takes' | 'Confessions' | 'Dating & Relationships' | 'Lifestyle' | 'Pop Culture & Music' | 'Tech & Gaming' | 'Money & Hustle' | 'Fashion & Style'
   title?: string;
   content: string;
   mediaUrl?: string;
@@ -177,7 +178,7 @@ export interface CommunityRoom {
   id: string;
   name: string;
   description: string;
-  category: 'Campus' | 'Entertainment' | 'Lifestyle' | 'Confessions' | 'Dating' | 'Study' | string;
+  category: 'Banter & Hot Takes' | 'Confessions' | 'Dating & Relationships' | 'Lifestyle' | 'Pop Culture & Music' | 'Tech & Gaming' | string;
   membersCount: number;
   isJoined: boolean;
   iconEmoji: string;
@@ -241,6 +242,7 @@ export interface CreatorProfile {
   username: string;
   avatarUrl: string;
   campus: string;
+  interestTags?: string[];
   bio?: string;
   followersCount?: number;
   followingCount?: number;

@@ -23,11 +23,11 @@ export const SplashView: React.FC = () => {
           </span>
         </h1>
         <p className="text-sm sm:text-base font-semibold text-white/85 mt-2 tracking-wide [text-wrap:balance]">
-          Threads for campus gist · Rooms for live chat · Anonymous Q&amp;A links
+          Social feed for hot takes · Rooms for live chat · Anonymous Q&amp;A links
         </p>
       </div>
 
-      {/* Interactive NGL / Campus Preview Stack */}
+      {/* Interactive NGL / Social Preview Stack */}
       <div className="my-auto py-6 flex flex-col items-center justify-center z-10 max-w-sm mx-auto w-full space-y-3">
         {/* Live Story Question Card Preview */}
         <div className="w-full rounded-3xl bg-white/12 backdrop-blur-md border border-white/20 p-4 shadow-2xl space-y-3">
@@ -35,7 +35,7 @@ export const SplashView: React.FC = () => {
             <div className="flex items-center gap-2.5">
               <BopoiAnonymousAvatar size="sm" idPrefix="splash-anon" />
               <div>
-                <p className="font-black text-white leading-none">Anonymous Student</p>
+                <p className="font-black text-white leading-none">Anonymous</p>
                 <p className="text-[11px] text-white/70 mt-1">Just dropped via Ask Link</p>
               </div>
             </div>
@@ -43,10 +43,10 @@ export const SplashView: React.FC = () => {
 
           <div className="rounded-2xl bg-white text-[#191525] p-4 shadow-lg">
             <p className="font-handwriting text-2xl font-bold leading-snug text-[#191525]">
-              “Drop your honest thoughts before finals week starts…”
+              “Drop your honest first impression or an unpopular opinion…”
             </p>
             <div className="mt-2.5 pt-2.5 border-t border-[#EAE6F0] flex items-center justify-between text-[11px] font-bold text-[#706B7D]">
-              <span>@campus_star · Verified Circle</span>
+              <span>@bopoi_star · Open Q&amp;A</span>
               <span className="text-[#5420F5]">Reply or Story Card →</span>
             </div>
           </div>

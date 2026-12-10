@@ -47,8 +47,8 @@ export const MentionAutocompleteDropdown: React.FC<MentionAutocompleteDropdownPr
       if (!cleanQuery) return true;
       const u = String(c.username || '').toLowerCase();
       const n = String(c.name || '').toLowerCase();
-      const camp = String(c.campus || '').toLowerCase();
-      return u.includes(cleanQuery) || n.includes(cleanQuery) || camp.includes(cleanQuery);
+      const det = String(c.detail || '').toLowerCase();
+      return u.includes(cleanQuery) || n.includes(cleanQuery) || det.includes(cleanQuery);
     })
     .slice(0, 8);
 
@@ -164,7 +164,7 @@ export const MentionAutocompleteDropdown: React.FC<MentionAutocompleteDropdownPr
         </button>
       </div>
 
-      {/* Hairline-divided student rows */}
+      {/* Hairline-divided member rows */}
       <div className="max-h-[min(220px,36dvh)] overflow-y-auto overscroll-contain no-scrollbar divide-y divide-[#EAE6F0]/70">
         {filteredCandidates.length === 0 ? (
           <div className="px-3.5 py-3 flex items-center justify-between gap-2 text-xs">
@@ -189,8 +189,8 @@ export const MentionAutocompleteDropdown: React.FC<MentionAutocompleteDropdownPr
         ) : (
           filteredCandidates.map((c, index) => {
             const isSelected = selectedIndex === index;
-            const safeName = c.name || c.username || 'Student';
-            const safeUsername = (c.username || 'student').replace(/^@/, '');
+            const safeName = c.name || c.username || 'Member';
+            const safeUsername = (c.username || 'member').replace(/^@/, '');
 
             return (
               <button
@@ -232,7 +232,7 @@ export const MentionAutocompleteDropdown: React.FC<MentionAutocompleteDropdownPr
                     <span className="font-semibold text-[#5420F5]">
                       @{renderHighlighted(safeUsername, cleanQuery)}
                     </span>
-                    {c.campus && <span> · {c.campus}</span>}
+                    {c.detail && <span> · {c.detail}</span>}
                   </p>
                 </div>
               </button>

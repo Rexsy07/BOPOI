@@ -10,43 +10,140 @@ const corsHeaders = {
  * Triggered via Supabase Database Webhook (INSERT on public.social_posts)
  * or direct invocation to compute 768-dim Gemini embeddings automatically.
  */
+async function sha256Hex(value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function constantTimeEqual(a: string, b: string): Promise<boolean> {
+  if (!a || !b) return false;
+  const [ha, hb] = await Promise.all([sha256Hex(a), sha256Hex(b)]);
+  let diff = 0;
+  for (let i = 0; i < ha.length; i++) {
+    diff |= ha.charCodeAt(i) ^ hb.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
 
-  try {
-    const body = await req.json();
-    const record = body.record || body;
-    const postId = record?.id || record?.postId;
-    const content = record?.content || record?.text || '';
+  if (req.method !== 'POST') {
+    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
+      status: 405,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+  }
 
-    if (!postId || !content) {
+  try {
+    const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
+    const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
+    const webhookSecret = Deno.env.get('BOPOI_WEBHOOK_SECRET') || '';
+
+    const authHeader = req.headers.get('authorization') || '';
+    const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    const headerSecret = (req.headers.get('x-webhook-secret') || '').trim();
+
+    const [matchesServiceKey, matchesBearerWebhook, matchesHeaderWebhook] = await Promise.all([
+      supabaseServiceKey ? constantTimeEqual(bearerToken, supabaseServiceKey) : Promise.resolve(false),
+      webhookSecret ? constantTimeEqual(bearerToken, webhookSecret) : Promise.resolve(false),
+      webhookSecret ? constantTimeEqual(headerSecret, webhookSecret) : Promise.resolve(false),
+    ]);
+
+    const isWebhookAuthorized = matchesServiceKey || matchesBearerWebhook || matchesHeaderWebhook;
+    let verifiedUserId: string | null = null;
+
+    if (!isWebhookAuthorized) {
+      if (!bearerToken || !supabaseUrl || !supabaseServiceKey) {
+        return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+          status: 401,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+      const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey);
+      const { data: authData, error: authError } = await supabaseAdmin.auth.getUser(bearerToken);
+      if (authError || !authData?.user) {
+        return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+          status: 401,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+      const { data: callerProfile } = await supabaseAdmin
+        .from('profiles')
+        .select('is_suspended')
+        .eq('id', authData.user.id)
+        .maybeSingle();
+      if (callerProfile?.is_suspended) {
+        return new Response(JSON.stringify({ error: 'Account suspended' }), {
+          status: 403,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+      verifiedUserId = authData.user.id;
+    }
+
+    const body = await req.json();
+    const record = body?.record || body;
+    const postId = typeof record?.id === 'string' ? record.id : typeof record?.postId === 'string' ? record.postId : '';
+    const content = typeof record?.content === 'string' ? record.content : typeof record?.text === 'string' ? record.text : '';
+
+    if (!postId || !UUID_RE.test(postId) || !content.trim()) {
       return new Response(
-        JSON.stringify({ error: 'Missing postId or content in webhook payload' }),
+        JSON.stringify({ error: 'Missing valid postId or content in payload' }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
 
+    if (supabaseUrl && supabaseServiceKey) {
+      const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey);
+      const { data: postRow } = await supabaseAdmin
+        .from('social_posts')
+        .select('id, author_user_id, post_embedding')
+        .eq('id', postId)
+        .maybeSingle();
+
+      if (!postRow) {
+        return new Response(JSON.stringify({ error: 'Post not found' }), {
+          status: 404,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (!isWebhookAuthorized && verifiedUserId && postRow.author_user_id !== verifiedUserId && postRow.post_embedding) {
+        return new Response(JSON.stringify({ error: 'Forbidden' }), {
+          status: 403,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+    }
+
     const geminiApiKey = Deno.env.get('GEMINI_API_KEY') || '';
-    const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
-    const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
 
     const compositeText = [
-      record.type ? `Type: ${record.type}` : '',
-      record.category ? `Category: ${record.category}` : '',
-      record.title ? `Title: ${record.title}` : '',
-      `Content: ${content}`,
-      Array.isArray(record.hashtags) ? `Tags: ${record.hashtags.join(' ')}` : '',
+      record.type ? `Type: ${String(record.type).slice(0, 40)}` : '',
+      record.category ? `Category: ${String(record.category).slice(0, 60)}` : '',
+      record.title ? `Title: ${String(record.title).slice(0, 200)}` : '',
+      `Content: ${content.slice(0, 3500)}`,
+      Array.isArray(record.hashtags) ? `Tags: ${record.hashtags.slice(0, 20).join(' ')}` : '',
     ]
       .filter(Boolean)
-      .join(' | ');
+      .join(' | ')
+      .slice(0, 4000);
 
     let embedding: number[] = [];
 
     if (geminiApiKey) {
       const geminiRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2-preview:embedContent?key=${geminiApiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:embedContent?key=${geminiApiKey}`,
         {
           method: 'POST',
           headers: {
@@ -54,7 +151,7 @@ Deno.serve(async (req: Request) => {
             'User-Agent': 'aistudio-build',
           },
           body: JSON.stringify({
-            model: 'models/gemini-embedding-2-preview',
+            model: 'models/gemini-embedding-2',
             content: { parts: [{ text: compositeText }] },
             outputDimensionality: 768,
           }),
@@ -89,9 +186,9 @@ Deno.serve(async (req: Request) => {
       }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
-  } catch (err: any) {
+  } catch {
     return new Response(
-      JSON.stringify({ error: err?.message || 'Edge vector generation failed' }),
+      JSON.stringify({ error: 'Edge vector generation failed' }),
       { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
   }

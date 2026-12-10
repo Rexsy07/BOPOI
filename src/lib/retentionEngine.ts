@@ -6,7 +6,7 @@ import {
   CommunityRoom,
   AnonymousMessage,
 } from '../types/index.ts';
-import { FollowEdge } from './supabase.ts';
+import { FollowEdge, getSupabaseAuthHeaders } from './supabase.ts';
 
 export interface PostCandidate {
   id: string;
@@ -35,6 +35,8 @@ export interface TwoTowerPostSignal {
   cosineSimilarity: number;
   serverImpressions?: number;
   serverClicks?: number;
+  aiQualityMultiplier?: number;
+  aiTopics?: string[];
 }
 
 export interface ActivationPreferences {
@@ -219,21 +221,23 @@ export async function fetchTwoTowerVectorSignals(params: {
     authorCampus?: string;
   }>;
 }): Promise<Record<string, TwoTowerPostSignal>> {
-  const cacheKey = `twotower:${params.userId || 'guest'}:${params.campus || 'default'}:${
-    params.postsSnapshot?.length || 0
-  }`;
+  const cacheKey = `twotower:${params.userId || 'guest'}:${(
+    params.interestTags || []
+  )
+    .slice(0, 5)
+    .join(',')}:${params.postsSnapshot?.length || 0}`;
   const cached = l1TwoTowerCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.signals;
   }
 
   try {
+    const authHeaders = await getSupabaseAuthHeaders();
     const res = await fetch('/api/retention/feed-candidates', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       body: JSON.stringify({
         userId: params.userId || 'guest',
-        campus: params.campus || 'Chrisland University',
         bio: params.bio || '',
         interestTags: params.interestTags || [],
         recentEngagedSignals: params.recentEngagedSignals || [],
@@ -350,8 +354,9 @@ export async function fetchPersonalizedSocialFeed(
   _userId: string,
   userEmbedding: number[]
 ): Promise<PostCandidate[]> {
+  const vectorLiteral = `[${userEmbedding.join(',')}]`;
   const { data: candidates, error } = await supabaseClient.rpc('get_personalized_candidates', {
-    p_user_embedding: userEmbedding,
+    p_user_embedding: vectorLiteral,
     p_limit: 300,
   });
 
@@ -432,35 +437,36 @@ export function computePostUserSimilarity(
   let explicitSim = 0.42;
 
   if (
-    userContext.campus &&
-    post.authorCampus &&
-    post.authorCampus.toLowerCase() === userContext.campus.toLowerCase()
-  ) {
-    explicitSim += 0.22;
-  }
-
-  if (
     !post.isAnonymous &&
     post.authorUsername &&
     userContext.followedUsernames?.has(post.authorUsername.toLowerCase())
   ) {
-    explicitSim += 0.2;
+    explicitSim += 0.24;
   }
 
   if (
     post.category &&
     userContext.preferredCategories?.has(post.category.toLowerCase())
   ) {
-    explicitSim += 0.12;
+    explicitSim += 0.18;
+  }
+
+  const aiTopics = userContext.twoTowerSignals?.[post.id]?.aiTopics || [];
+  if (
+    aiTopics.length > 0 &&
+    userContext.preferredCategories &&
+    aiTopics.some((topic) => userContext.preferredCategories!.has(topic.toLowerCase()))
+  ) {
+    explicitSim += 0.14;
   }
 
   if (userContext.interestTags && userContext.interestTags.length > 0) {
     const blob = `${post.title || ''} ${post.content} ${post.category || ''} ${(
       post.hashtags || []
-    ).join(' ')}`.toLowerCase();
+    ).join(' ')} ${aiTopics.join(' ')}`.toLowerCase();
     for (const tag of userContext.interestTags) {
       if (tag && blob.includes(tag.toLowerCase())) {
-        explicitSim += 0.08;
+        explicitSim += 0.11;
       }
     }
   }
@@ -473,7 +479,7 @@ export function computePostUserSimilarity(
   const neuralSignal = userContext.twoTowerSignals?.[post.id]?.cosineSimilarity;
 
   if (typeof neuralSignal === 'number' && !Number.isNaN(neuralSignal) && neuralSignal > 0) {
-    // Blend 60% 768-dim Two-Tower cosine similarity + 40% explicit graph/campus context
+    // Blend 60% 768-dim Two-Tower cosine similarity + 40% explicit graph/interest context
     const blended = neuralSignal * 0.6 + clampedExplicit * 0.4;
     return Math.min(0.99, Math.max(0.15, blended));
   }
@@ -563,13 +569,21 @@ export function rankSocialPostsWithBandit(
     const pseudoRand = ((Math.abs(hash) % 1000) / 1000) - 0.5;
     const thompsonSample = expectedCTR + pseudoRand * Math.sqrt(variance);
 
+    const rawAiQuality = serverSignal?.aiQualityMultiplier;
+    const aiQualityBoost =
+      typeof rawAiQuality === 'number' && Number.isFinite(rawAiQuality)
+        ? Math.min(1.4, Math.max(0.35, rawAiQuality))
+        : 1.0;
+
     const timeDecay = Math.pow(postAgeHours + 2, 1.8);
     const exploitScore =
       (((rawPopularity * contextScore + expectedCTR * 100) * dwellQualityBoost) / timeDecay) *
-      fatigueDecay;
+      fatigueDecay *
+      aiQualityBoost;
     const exploreScore =
       ((thompsonSample * contextScore * 10 * dwellQualityBoost) / Math.sqrt(postAgeHours + 1)) *
-      fatigueDecay;
+      fatigueDecay *
+      aiQualityBoost;
 
     // Posts with < 15 real tracked impressions or < 2 hours old enter the Exploration pool
     const isExploration = stats.impressions < 15 || postAgeHours < 2.0;
@@ -755,92 +769,109 @@ export interface DiscoverTopicDefinition {
 
 export const DISCOVER_TOPIC_TAXONOMY: DiscoverTopicDefinition[] = [
   {
-    label: 'Campus Life',
-    tag: 'Campus Life',
-    iconName: 'campus-life',
-    description: 'Hostel gist, lectures, exams, campus events & daily student life',
+    label: 'Banter & Hot Takes',
+    tag: 'Banter & Hot Takes',
+    iconName: 'launch-trending',
+    description: 'Unpopular opinions, daily banter, polls, memes & spicy debates',
     categories: [
+      'banter & hot takes',
+      'banter',
+      'hot takes',
+      'polls & debates',
+      'anonymous q&a',
+      'fun',
+      'general',
       'campus life',
       'campus life & academics',
-      'study & exam survival',
-      'hostel & dorm (food)',
-      'coffee & chill',
+      'campus gist',
       'school',
-      'campus',
-      'study',
       'academics',
-      'general',
-      'life',
-      'fun',
     ],
     tokens: [
-      'campus',
-      'hostel',
-      'dorm',
-      'roommate',
-      'roommates',
-      'lecture',
-      'lectures',
-      'lecturer',
-      'lecturers',
-      'exam',
-      'exams',
-      'test',
-      'quiz',
-      'semester',
-      'department',
-      'faculty',
-      'course',
-      'courses',
-      'matric',
-      'convocation',
-      'library',
-      'cafeteria',
-      'canteen',
-      'handout',
-      'cgpa',
-      'gpa',
-      'fresher',
-      'freshers',
-      'finalist',
-      'finalists',
-      'classmate',
-      'classmates',
-      'shuttle',
-      'portal',
-      'school',
-      'uni',
-      'university',
-      'assignment',
-      'attendance',
-      'carryover',
-      'dean',
-      'hod',
-      'senate',
-      'chapel',
-      'fellowship',
-      'hall',
-      'warden',
-      'porter',
+      'banter',
+      'hottake',
+      'unpopular',
+      'opinion',
+      'debate',
+      'funny',
+      'meme',
+      'memes',
+      'hilarious',
+      'wild',
+      'crazy',
+      'honest',
+      'truth',
+      'toxic',
+      'drama',
+      'gist',
+      'vibe',
+      'mood',
+      'chaotic',
+      'relatable',
+      'lowkey',
+      'highkey',
+      'plot',
+      'ratio',
+      'delulu',
+      'real',
     ],
     phrases: [
-      'campus life',
-      'night class',
-      'hall of residence',
-      'group project',
-      'morning class',
-      '8am class',
-      'exam hall',
-      'lecture theatre',
-      'student union',
+      'hot take',
+      'unpopular opinion',
+      'be honest',
+      'hear me out',
+      'plot twist',
+      'main character',
+      'no filter',
+      'daily banter',
     ],
   },
   {
-    label: 'Relationships',
-    tag: 'Relationships',
-    iconName: 'dating-romance',
-    description: 'Crushes, dating, situationships, heartbreak & love confessions',
+    label: 'Confessions',
+    tag: 'Confessions',
+    iconName: 'secret-confession',
+    description: 'Masked confessions, 3AM secrets, anonymous Q&A & plot twists',
     categories: [
+      'confessions',
+      'anonymous q&a',
+      'midnight chat / late night',
+    ],
+    tokens: [
+      'confess',
+      'confession',
+      'confessions',
+      'secret',
+      'secrets',
+      'anonymous',
+      'anon',
+      'guilty',
+      'regret',
+      'truth',
+      'storytime',
+      'midnight',
+      '3am',
+      'tea',
+      'whisper',
+      'hidden',
+      'admit',
+      'nobody',
+    ],
+    phrases: [
+      'off my chest',
+      'secret i keep',
+      'nobody knows',
+      'late night',
+      'spill the tea',
+      'anonymous confession',
+    ],
+  },
+  {
+    label: 'Dating & Relationships',
+    tag: 'Dating & Relationships',
+    iconName: 'dating-romance',
+    description: 'Crushes, talking stages, situationships, red flags & love advice',
+    categories: [
+      'dating & relationships',
       'relationships',
       'love',
       'dating & romance',
@@ -908,14 +939,139 @@ export const DISCOVER_TOPIC_TAXONOMY: DiscoverTopicDefinition[] = [
     ],
   },
   {
-    label: 'Tech & Gadgets',
-    tag: 'Tech & Gadgets',
-    iconName: 'tech-coding',
-    description: 'Coding, laptops, phones, AI tools, gaming & student tech builders',
+    label: 'Lifestyle',
+    tag: 'Lifestyle',
+    iconName: 'coffee-chill',
+    description: 'Daily routines, foodie spots, travel, wellness, fitness & chill hangouts',
     categories: [
+      'lifestyle',
+      'life',
+      'coffee & chill',
+      'food & hangouts',
+      'hostel & dorm (food)',
+      'hostel life',
+      'sports',
+      'campus sports',
+    ],
+    tokens: [
+      'lifestyle',
+      'routine',
+      'morning',
+      'weekend',
+      'chill',
+      'coffee',
+      'food',
+      'foodie',
+      'dinner',
+      'brunch',
+      'gym',
+      'fitness',
+      'workout',
+      'health',
+      'wellness',
+      'travel',
+      'hangout',
+      'friends',
+      'sleep',
+      'therapy',
+      'mental',
+      'cooking',
+      'recipe',
+      'apartment',
+      'roommate',
+    ],
+    phrases: [
+      'daily routine',
+      'self care',
+      'night out',
+      'coffee chill',
+      'weekend plans',
+      'mental health',
+    ],
+  },
+  {
+    label: 'Pop Culture & Music',
+    tag: 'Pop Culture & Music',
+    iconName: 'music-podcasts',
+    description: 'Afrobeats, amapiano, albums, movies, podcasts & internet moments',
+    categories: [
+      'pop culture & music',
+      'music',
+      'music & podcasts',
+      'music & entertainment',
+      'podcasts',
+      'pop culture',
+    ],
+    tokens: [
+      'music',
+      'musical',
+      'song',
+      'songs',
+      'album',
+      'albums',
+      'ep',
+      'track',
+      'tracks',
+      'afrobeats',
+      'afrobeat',
+      'amapiano',
+      'hiphop',
+      'rap',
+      'rnb',
+      'gospel',
+      'playlist',
+      'playlists',
+      'spotify',
+      'applemusic',
+      'audiomack',
+      'concert',
+      'dj',
+      'headphones',
+      'earbuds',
+      'burna',
+      'wizkid',
+      'davido',
+      'asake',
+      'rema',
+      'ayra',
+      'tems',
+      'omah',
+      'movie',
+      'movies',
+      'netflix',
+      'series',
+      'anime',
+      'celebrity',
+      'podcast',
+      'podcasts',
+      'aux',
+      'banger',
+    ],
+    phrases: [
+      'pop culture',
+      'music & podcasts',
+      'new album',
+      'new song',
+      'late night playlist',
+      'burna boy',
+      'ayra starr',
+      'omah lay',
+      'apple music',
+      'pass the aux',
+      'song of the year',
+    ],
+  },
+  {
+    label: 'Tech & Gaming',
+    tag: 'Tech & Gaming',
+    iconName: 'tech-coding',
+    description: 'AI tools, coding, phones, setups, startups & late-night gaming',
+    categories: [
+      'tech & gaming',
       'tech & gadgets',
       'tech',
       'tech & coding',
+      'tech & career',
       'gaming & entertainment',
       'gadgets',
       'coding',
@@ -978,108 +1134,23 @@ export const DISCOVER_TOPIC_TAXONOMY: DiscoverTopicDefinition[] = [
       'starlink',
     ],
     phrases: [
+      'tech & gaming',
       'tech & gadgets',
       'tech & coding',
-      'computer science',
       'software engineering',
       'artificial intelligence',
       'machine learning',
-      'data science',
       'ui ux',
       'web development',
     ],
   },
   {
-    label: 'Music',
-    tag: 'Music',
-    iconName: 'music-podcasts',
-    description: 'Afrobeats, campus playlists, new albums, concerts & podcasts',
-    categories: [
-      'music',
-      'music & podcasts',
-      'podcasts',
-    ],
-    tokens: [
-      'music',
-      'musical',
-      'song',
-      'songs',
-      'album',
-      'albums',
-      'ep',
-      'track',
-      'tracks',
-      'afrobeats',
-      'afrobeat',
-      'amapiano',
-      'hiphop',
-      'rap',
-      'rnb',
-      'gospel',
-      'playlist',
-      'playlists',
-      'spotify',
-      'applemusic',
-      'audiomack',
-      'boomplay',
-      'concert',
-      'dj',
-      'headphones',
-      'earbuds',
-      'burna',
-      'wizkid',
-      'davido',
-      'asake',
-      'rema',
-      'ayra',
-      'tems',
-      'omah',
-      'shallipopi',
-      'odumodublvck',
-      'seyivibes',
-      'olamide',
-      'fireboy',
-      'ckay',
-      'pheelz',
-      'bnxn',
-      'victony',
-      'ruger',
-      'zinoleesky',
-      'mohbad',
-      'simi',
-      'adekunle',
-      'tiwa',
-      'verse',
-      'chorus',
-      'lyrics',
-      'melody',
-      'beats',
-      'freestyle',
-      'karaoke',
-      'podcast',
-      'podcasts',
-      'aux',
-      'banger',
-    ],
-    phrases: [
-      'music & podcasts',
-      'new album',
-      'new song',
-      'late night playlist',
-      'burna boy',
-      'ayra starr',
-      'omah lay',
-      'apple music',
-      'pass the aux',
-      'song of the year',
-    ],
-  },
-  {
-    label: 'Money',
-    tag: 'Money',
+    label: 'Money & Hustle',
+    tag: 'Money & Hustle',
     iconName: 'money-finances',
-    description: 'Side hustles, student allowances, savings, crypto, gigs & finances',
+    description: 'Side hustles, remote work, freelancing, crypto, savings & career moves',
     categories: [
+      'money & hustle',
       'money',
       'money & finances',
       'finance',
@@ -1092,8 +1163,6 @@ export const DISCOVER_TOPIC_TAXONOMY: DiscoverTopicDefinition[] = [
       'finance',
       'finances',
       'financial',
-      'allowance',
-      'pocketmoney',
       'hustle',
       'hustling',
       'business',
@@ -1119,20 +1188,10 @@ export const DISCOVER_TOPIC_TAXONOMY: DiscoverTopicDefinition[] = [
       'broke',
       'sapa',
       'urgent2k',
-      '2k',
-      '5k',
-      '10k',
-      '20k',
-      '50k',
-      '100k',
-      'debit',
-      'credit',
       'opay',
       'palmpay',
       'kuda',
       'moniepoint',
-      'gtbank',
-      'zenith',
       'loan',
       'debt',
       'freelance',
@@ -1144,33 +1203,32 @@ export const DISCOVER_TOPIC_TAXONOMY: DiscoverTopicDefinition[] = [
       'cash',
       'wealth',
       'sidehustle',
-      'tuition',
-      'fees',
+      'career',
+      'job',
       'profitable',
       'profit',
     ],
     phrases: [
+      'money & hustle',
       'money & finances',
       'urgent 2k',
       'side hustle',
-      'pocket money',
+      'remote work',
       'credit alert',
       'debit alert',
       'financial literacy',
       'make money',
       'how to earn',
-      'school fees',
-      'bank app',
     ],
   },
   {
-    label: 'Fashion',
-    tag: 'Fashion',
+    label: 'Fashion & Style',
+    tag: 'Fashion & Style',
     iconName: 'fashion-style',
-    description: 'Campus drip, fit checks, sneakers, thrifting, skincare & style',
+    description: 'Fit checks, streetwear, sneakers, thrifting, skincare & aesthetic drip',
     categories: [
-      'fashion',
       'fashion & style',
+      'fashion',
       'style',
       'drip',
     ],
@@ -1223,7 +1281,6 @@ export const DISCOVER_TOPIC_TAXONOMY: DiscoverTopicDefinition[] = [
       'accessories',
       'jewelry',
       'necklace',
-      'wristband',
       'sunglasses',
       'shades',
       'totebag',
@@ -1236,17 +1293,9 @@ export const DISCOVER_TOPIC_TAXONOMY: DiscoverTopicDefinition[] = [
       'locs',
       'haircut',
       'fade',
-      'tailor',
       'ankara',
-      'asoebi',
-      'agbada',
-      'bubu',
-      'corset',
       'wardrobe',
-      'runway',
       'designer',
-      'boutique',
-      'jersey',
     ],
     phrases: [
       'fashion & style',
@@ -1255,7 +1304,6 @@ export const DISCOVER_TOPIC_TAXONOMY: DiscoverTopicDefinition[] = [
       'rate the fit',
       'this fit',
       'my fit',
-      'campus drip',
       'tote bag',
       'street style',
       'thrift store',
@@ -1338,10 +1386,13 @@ export function inferCanonicalPostCategory(input: {
   const rawCat = (input.category || '').trim();
   const catLower = rawCat.toLowerCase();
 
-  // If the post already has an explicit specialized category, keep its canonical label
-  for (const def of DISCOVER_TOPIC_TAXONOMY) {
-    if (def.tag !== 'Campus Life' && def.categories.includes(catLower)) {
-      return def.tag;
+  // Map legacy or specialized categories into their canonical Gen-Z topic label
+  const legacyGeneric = new Set(['campus life', 'campus', 'school', 'general', 'life', 'fun', '']);
+  if (!legacyGeneric.has(catLower)) {
+    for (const def of DISCOVER_TOPIC_TAXONOMY) {
+      if (def.categories.includes(catLower) || def.tag.toLowerCase() === catLower) {
+        return def.tag;
+      }
     }
   }
 
@@ -1353,9 +1404,8 @@ export function inferCanonicalPostCategory(input: {
   let bestTopic: DiscoverTopicDefinition | null = null;
   let bestScore = 0;
 
-  // Check specialized topics first (Relationships, Tech & Gadgets, Music, Money, Fashion)
   for (const def of DISCOVER_TOPIC_TAXONOMY) {
-    if (def.tag === 'Campus Life') continue;
+    if (def.tag === 'Banter & Hot Takes') continue;
     const kwScore = computeKeywordAndPhraseScore(def, titleText, bodyText, hashtags);
     if (kwScore > bestScore) {
       bestScore = kwScore;
@@ -1363,25 +1413,25 @@ export function inferCanonicalPostCategory(input: {
     }
   }
 
-  const campusDef = DISCOVER_TOPIC_TAXONOMY[0];
-  const campusKwScore = computeKeywordAndPhraseScore(campusDef, titleText, bodyText, hashtags);
+  const banterDef = DISCOVER_TOPIC_TAXONOMY[0];
+  const banterKwScore = computeKeywordAndPhraseScore(banterDef, titleText, bodyText, hashtags);
 
-  // If a specialized topic clearly dominates the post's content, assign its canonical tag
-  if (bestTopic && bestScore >= 2.4 && bestScore > campusKwScore) {
+  if (bestTopic && bestScore >= 2.4 && bestScore >= banterKwScore) {
     return bestTopic.tag;
   }
 
-  return rawCat || 'Campus Life';
+  if (legacyGeneric.has(catLower)) {
+    return 'Banter & Hot Takes';
+  }
+  return rawCat || 'Banter & Hot Takes';
 }
 
 /**
- * Scores how strongly a SocialPost belongs to a Discover Topic (`Campus Life`, `Relationships`,
- * `Tech & Gadgets`, `Music`, `Money`, `Fashion`). Returns 0 if the post does not belong.
+ * Scores how strongly a SocialPost belongs to a Discover Topic. Returns 0 if the post does not belong.
  */
 export function scorePostTopicRelevance(post: SocialPost, topicQuery: string): number {
   const def = resolveDiscoverTopicDefinition(topicQuery);
   if (!def) {
-    // Fallback for custom user-typed hashtag/topic strings
     return scoreBM25FieldMatch(topicQuery, [
       { text: post.category, weight: 3.5 },
       { text: (post.hashtags || []).join(' '), weight: 3.0 },
@@ -1399,45 +1449,29 @@ export function scorePostTopicRelevance(post: SocialPost, topicQuery: string): n
 
   const kwScore = computeKeywordAndPhraseScore(def, titleText, bodyText, hashtags);
 
-  if (def.tag !== 'Campus Life') {
+  if (def.tag !== 'Banter & Hot Takes') {
     const explicitCategoryMatch =
       def.categories.includes(rawCatLower) ||
-      inferredCatLower === def.tag.toLowerCase();
+      inferredCatLower === def.tag.toLowerCase() ||
+      (def.tag === 'Confessions' && post.type === 'confession');
     if (!explicitCategoryMatch && kwScore <= 0) {
       return 0;
     }
     return (explicitCategoryMatch ? 6.0 : 0) + kwScore;
   }
 
-  // Special handling for 'Campus Life':
-  // On a university platform, posts about Relationships, Music, Tech, Money, or Fashion often
-  // incidentally mention words like "campus", "department", or "semester". If `inferCanonicalPostCategory`
-  // determined that a post's primary topic is one of the 5 specialized topics, keep it in that
-  // specialized topic rather than duplicating it into Campus Life.
   const isSpecializedTopicPost =
-    inferredCatLower !== 'campus life' &&
-    inferredCatLower !== 'school' &&
+    inferredCatLower !== 'banter & hot takes' &&
     inferredCatLower !== 'general' &&
     DISCOVER_TOPIC_TAXONOMY.some(
-      (t) => t.tag !== 'Campus Life' && t.tag.toLowerCase() === inferredCatLower
+      (t) => t.tag !== 'Banter & Hot Takes' && t.tag.toLowerCase() === inferredCatLower
     );
-
-  if (isSpecializedTopicPost) {
-    const hasExplicitCampusHashtag = hashtags.some(
-      (h) => h.replace(/^#/, '').toLowerCase() === 'campuslife'
-    );
-    if (!hasExplicitCampusHashtag) {
-      return 0;
-    }
-  }
 
   if (kwScore > 0) {
     const catBonus = def.categories.includes(rawCatLower) ? 4.0 : 1.5;
     return catBonus + kwScore;
   }
 
-  // If the post has no explicit specialized topic (i.e. it is a general campus post, confession,
-  // poll, or discussion), include it under Campus Life so Campus Life always shows real student posts.
   if (!isSpecializedTopicPost) {
     return def.categories.includes(rawCatLower) || !rawCatLower ? 2.5 : 1.5;
   }
@@ -1496,20 +1530,11 @@ export function searchAndRankPosts(
 ): SocialPost[] {
   const q = (query || '').trim();
   const topic = (options?.topic || '').trim();
-  const myCampus = (options?.userCampus || 'Chrisland University').toLowerCase();
   const now = Date.now();
 
   const scored: Array<{ post: SocialPost; relevance: number; velocity: number }> = [];
 
   for (const post of posts) {
-    if (
-      options?.campusFilter === 'my-campus' &&
-      post.authorCampus &&
-      !post.authorCampus.toLowerCase().includes(myCampus)
-    ) {
-      continue;
-    }
-
     let topicRelevance = 0;
     if (topic) {
       topicRelevance = scorePostTopicRelevance(post, topic);
@@ -1528,7 +1553,6 @@ export function searchAndRankPosts(
         { text: post.type, weight: 2.0 },
         { text: pollText, weight: 1.8 },
         { text: post.content, weight: 1.2 },
-        { text: post.authorCampus, weight: 1.5 },
       ]);
       if (queryRelevance <= 0) continue;
     }
@@ -1564,7 +1588,7 @@ export function searchAndRankPosts(
 }
 
 /**
- * Searches and ranks People / Profiles using BM25 + exact topic bio/post affinity + campus & social affinity.
+ * Searches and ranks People / Profiles using BM25 + bio/interest affinity & creator signals.
  */
 export function searchAndRankPeople<
   T extends {
@@ -1573,6 +1597,7 @@ export function searchAndRankPeople<
     username: string;
     campus: string;
     bio: string;
+    interestTags?: string[];
     isCreator?: boolean;
     isFollowing?: boolean;
   }
@@ -1587,35 +1612,25 @@ export function searchAndRankPeople<
   }
 ): T[] {
   const q = (query || '').trim();
-  const topic = (options?.topic || '').trim();
-  const myCampus = (options?.userCampus || 'Chrisland University').toLowerCase();
 
-  const filtered =
-    options?.campusFilter === 'my-campus'
-      ? people.filter((p) => (p.campus || '').toLowerCase().includes(myCampus))
-      : people;
-
-  // Topic chips ('Campus Life', 'Relationships', 'Tech & Gadgets', 'Music', 'Money', 'Fashion')
-  // filter Posts, Polls, Confessions, Discussions, and Rooms — never return a user directory list
+  // Topic chips filter Posts, Polls, Confessions, Discussions, and Rooms — never return a user directory list
   // unless the user has actually typed a search query `q`.
   if (!q) return [];
 
   const scored: Array<{ person: T; score: number }> = [];
-  for (const person of filtered) {
+  for (const person of people) {
     const bm25 = scoreBM25FieldMatch(q, [
       { text: person.username, weight: 4.0 },
       { text: person.name, weight: 3.4 },
-      { text: person.campus, weight: 2.0 },
-      { text: person.bio, weight: 1.2 },
+      { text: (person.interestTags || []).join(' '), weight: 2.2 },
+      { text: person.bio, weight: 1.5 },
     ]);
     if (bm25 <= 0) continue;
 
-    const sameCampusBonus =
-      person.campus && person.campus.toLowerCase().includes(myCampus) ? 0.6 : 0;
     const verifiedBonus = person.isCreator ? 0.35 : 0;
     scored.push({
       person,
-      score: bm25 + sameCampusBonus + verifiedBonus,
+      score: bm25 + verifiedBonus,
     });
   }
 
@@ -1740,7 +1755,6 @@ export function computeRelatedSocialPosts(
 ): SocialPost[] {
   const maxItems = options?.limit || 3;
   const now = Date.now();
-  const myCampus = (options?.userCampus || targetPost.authorCampus || '').toLowerCase();
 
   const targetCommenters = new Set<string>();
   for (const c of targetPost.comments || []) {
@@ -1787,20 +1801,14 @@ export function computeRelatedSocialPosts(
         ])
       : 0;
 
-    // 3. Structural category, post type, and campus boosts
+    // 3. Structural category and post type boosts
     const sameCategoryBoost =
       candidate.category &&
       targetPost.category &&
       candidate.category.toLowerCase() === targetPost.category.toLowerCase()
-        ? 3.2
+        ? 3.4
         : 0;
     const sameTypeBoost = candidate.type === targetPost.type ? 1.8 : 0;
-    const sameCampusBoost =
-      candidate.authorCampus &&
-      myCampus &&
-      candidate.authorCampus.toLowerCase() === myCampus
-        ? 1.5
-        : 0;
 
     // 4. Time-decayed momentum
     const velocity = computePostTrendingVelocityScore(candidate, now);
@@ -1810,7 +1818,6 @@ export function computeRelatedSocialPosts(
       bm25Sim * 1.5 +
       sameCategoryBoost +
       sameTypeBoost +
-      sameCampusBoost +
       Math.log1p(velocity) * 1.2;
 
     scored.push({ post: candidate, score: totalScore });
@@ -1840,19 +1847,16 @@ export function rankCommentsByWilsonScore(
   const now = Date.now();
   const z = 1.96; // 95% confidence interval
   const postAuthorLower = (context?.postAuthorUsername || '').toLowerCase();
-  const userCampusLower = (context?.userCampus || '').toLowerCase();
 
   return [...rootComments]
     .map((comment) => {
       const replies = repliesByParent[comment.id] || [];
       const positiveSignals = Math.max(0, comment.likes || 0) + replies.length * 1.4;
 
-      // Estimate exposure trials n from positive signals + age-adjusted baseline trials
       const ageHours = Math.max(0.2, (now - (comment.createdTimestamp || now)) / (1000 * 60 * 60));
       const n = Math.max(positiveSignals + 4, Math.round(positiveSignals * 1.35 + Math.min(20, ageHours * 1.5)));
       const pHat = positiveSignals / n;
 
-      // Wilson Score Lower Bound formula
       const wilsonLowerBound =
         (pHat +
           (z * z) / (2 * n) -
@@ -1869,13 +1873,8 @@ export function rankCommentsByWilsonScore(
         authorLower &&
         postAuthorLower &&
         authorLower === postAuthorLower;
-      const isSameCampus =
-        comment.authorCampus &&
-        userCampusLower &&
-        comment.authorCampus.toLowerCase() === userCampusLower;
 
-      const socialBoost =
-        (isFollowed ? 0.16 : 0) + (isOp ? 0.14 : 0) + (isSameCampus ? 0.06 : 0);
+      const socialBoost = (isFollowed ? 0.18 : 0) + (isOp ? 0.16 : 0);
       const freshnessBoost = ageHours < 3 ? 0.08 / Math.sqrt(ageHours + 0.5) : 0;
 
       return {
@@ -1952,6 +1951,8 @@ const l1PymkMemoryCache = new Map<
   { expiresAt: number; candidates: PYMKRecommendation[] }
 >();
 
+const l1PymkInFlight = new Map<string, Promise<PYMKRecommendation[]>>();
+
 /**
  * Generates an Adamic-Adar recommendation list optimized to accelerate network density.
  * Uses a 2-tier cache (Client L1 + Server Redis L2 via `/api/retention/pymk`) to
@@ -1966,12 +1967,12 @@ export async function fetchPeopleYouMayKnow(
     edges?: FollowEdge[];
     profiles?: CreatorProfile[];
     posts?: SocialPost[];
+    interestTags?: string[];
     forceRefresh?: boolean;
   }
 ): Promise<PYMKRecommendation[]> {
   const normUser = (options?.username || userId || 'guest').trim().toLowerCase();
-  const normCampus = (userCampusId || 'Chrisland University').trim().toLowerCase();
-  const cacheKey = `pymk:${normUser}:${normCampus}:${options?.edges?.length || 0}`;
+  const cacheKey = `pymk:${normUser}:global:${options?.edges?.length || 0}`;
 
   // 1. Check L1 in-memory client cache (60s TTL)
   if (!options?.forceRefresh) {
@@ -1979,120 +1980,138 @@ export async function fetchPeopleYouMayKnow(
     if (hit && hit.expiresAt > Date.now() && hit.candidates.length > 0) {
       return hit.candidates;
     }
-  }
-
-  // 2. Query Server Redis Caching Layer (`/api/retention/pymk`)
-  try {
-    const res = await fetch('/api/retention/pymk', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        userId,
-        username: options?.username,
-        campusId: userCampusId,
-        edges: options?.edges || [],
-        profiles: options?.profiles || [],
-        forceRefresh: Boolean(options?.forceRefresh),
-      }),
-    });
-
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data?.candidates) && data.candidates.length > 0) {
-        // Enrich with local co-engagement signals if the user is in cold-start (< 3 follows)
-        const enriched = computeLocalAdamicAdarRecommendations(
-          userId,
-          options?.username || '',
-          userCampusId,
-          options?.edges || [],
-          options?.profiles || data.candidates,
-          options?.posts || []
-        );
-        const finalCandidates = enriched.length > 0 ? enriched : data.candidates;
-        l1PymkMemoryCache.set(cacheKey, {
-          expiresAt: Date.now() + 60_000,
-          candidates: finalCandidates,
-        });
-        return finalCandidates;
-      }
+    const existingFlight = l1PymkInFlight.get(cacheKey);
+    if (existingFlight) {
+      return existingFlight;
     }
-  } catch {
-    // Fallback to direct Supabase RPC / local graph computation if offline
   }
 
-  // 3. Direct Supabase RPC fallback (`compute_adamic_adar_candidates`)
-  if (supabaseClient && userId && /^[0-9a-f-]{36}$/i.test(userId)) {
+  const runLookup = async (): Promise<PYMKRecommendation[]> => {
+    // 2. Query Server Redis Caching Layer (`/api/retention/pymk`)
     try {
-      const { data: candidateGraph, error: graphErr } = await supabaseClient.rpc(
-        'compute_adamic_adar_candidates',
-        {
-          p_user_id: userId,
-          p_campus_id: userCampusId,
+      const authHeaders = await getSupabaseAuthHeaders();
+      const res = await fetch('/api/retention/pymk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({
+          userId,
+          username: options?.username,
+          campusId: userCampusId || 'global',
+          interestTags: options?.interestTags || [],
+          edges: options?.edges || [],
+          profiles: options?.profiles || [],
+          forceRefresh: Boolean(options?.forceRefresh),
+        }),
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.candidates) && data.candidates.length > 0) {
+          const enriched = computeLocalAdamicAdarRecommendations(
+            userId,
+            options?.username || '',
+            '',
+            options?.edges || [],
+            options?.profiles || data.candidates,
+            options?.posts || [],
+            options?.interestTags || []
+          );
+          const finalCandidates = enriched.length > 0 ? enriched : data.candidates;
+          l1PymkMemoryCache.set(cacheKey, {
+            expiresAt: Date.now() + 60_000,
+            candidates: finalCandidates,
+          });
+          return finalCandidates;
         }
-      );
-
-      if (!graphErr && Array.isArray(candidateGraph) && candidateGraph.length > 0) {
-        const mapped: PYMKRecommendation[] = candidateGraph
-          .map((profile: any) => {
-            let finalGraphScore = parseFloat(String(profile.adamic_adar_score || 0));
-            if (profile.is_following_user) {
-              finalGraphScore *= 2.5;
-            }
-            return {
-              id: profile.profile_id,
-              name: profile.display_name || profile.username,
-              username: profile.username,
-              avatarUrl: profile.avatar_url,
-              campus: profile.campus || userCampusId,
-              bio: profile.bio || '',
-              followersCount: profile.followers_count ?? 0,
-              followingCount: profile.following_count ?? 0,
-              isFollowing: false,
-              isVerified: Boolean(profile.is_verified),
-              adamicAdarScore: Number(parseFloat(String(profile.adamic_adar_score || 0)).toFixed(4)),
-              mutualCount: Number(profile.mutual_count || 0),
-              mutualUsernames: [],
-              isFollowingYou: Boolean(profile.is_following_user),
-              finalScore: Number(finalGraphScore.toFixed(4)),
-            };
-          })
-          .sort((a, b) => b.finalScore - a.finalScore)
-          .slice(0, 50);
-
-        l1PymkMemoryCache.set(cacheKey, {
-          expiresAt: Date.now() + 60_000,
-          candidates: mapped,
-        });
-        return mapped;
       }
     } catch {
-      // Fallback to local edge matrix calculation
+      // Fallback to direct Supabase RPC / local graph computation if offline
     }
-  }
 
-  // 4. Local Adamic-Adar 2-Hop + Co-Engagement Bipartite Matrix Computation
-  return computeLocalAdamicAdarRecommendations(
-    userId,
-    options?.username || '',
-    userCampusId,
-    options?.edges || [],
-    options?.profiles || [],
-    options?.posts || []
-  );
+    // 3. Direct Supabase RPC fallback (`compute_adamic_adar_candidates`)
+    if (supabaseClient && userId && /^[0-9a-f-]{36}$/i.test(userId)) {
+      try {
+        const { data: candidateGraph, error: graphErr } = await supabaseClient.rpc(
+          'compute_adamic_adar_candidates',
+          {
+            p_user_id: userId,
+            p_campus_id: userCampusId || '',
+          }
+        );
+
+        if (!graphErr && Array.isArray(candidateGraph) && candidateGraph.length > 0) {
+          const mapped: PYMKRecommendation[] = candidateGraph
+            .map((profile: any) => {
+              let finalGraphScore = parseFloat(String(profile.adamic_adar_score || 0));
+              if (profile.is_following_user) {
+                finalGraphScore *= 2.5;
+              }
+              return {
+                id: profile.profile_id,
+                name: profile.display_name || profile.username,
+                username: profile.username,
+                avatarUrl: profile.avatar_url,
+                campus: profile.campus || '',
+                interestTags: Array.isArray(profile.interest_tags) ? profile.interest_tags : [],
+                bio: profile.bio || '',
+                followersCount: profile.followers_count ?? 0,
+                followingCount: profile.following_count ?? 0,
+                isFollowing: false,
+                isVerified: Boolean(profile.is_verified),
+                adamicAdarScore: Number(parseFloat(String(profile.adamic_adar_score || 0)).toFixed(4)),
+                mutualCount: Number(profile.mutual_count || 0),
+                mutualUsernames: [],
+                isFollowingYou: Boolean(profile.is_following_user),
+                finalScore: Number(finalGraphScore.toFixed(4)),
+              };
+            })
+            .sort((a, b) => b.finalScore - a.finalScore)
+            .slice(0, 50);
+
+          l1PymkMemoryCache.set(cacheKey, {
+            expiresAt: Date.now() + 60_000,
+            candidates: mapped,
+          });
+          return mapped;
+        }
+      } catch {
+        // Fallback to local edge matrix calculation
+      }
+    }
+
+    // 4. Local Adamic-Adar 2-Hop + Co-Engagement + Interest Overlap Matrix Computation
+    return computeLocalAdamicAdarRecommendations(
+      userId,
+      options?.username || '',
+      '',
+      options?.edges || [],
+      options?.profiles || [],
+      options?.posts || [],
+      options?.interestTags || []
+    );
+  };
+
+  const promise = runLookup().finally(() => {
+    if (l1PymkInFlight.get(cacheKey) === promise) {
+      l1PymkInFlight.delete(cacheKey);
+    }
+  });
+  l1PymkInFlight.set(cacheKey, promise);
+  return promise;
 }
 
 /**
  * Computes 2-Hop Adamic-Adar social graph recommendations AND solves the 0-follow
- * cold-start problem using Co-Engagement Bipartite Graph Edges (shared post/comment threads,
- * liked authors, and campus/bio interest overlap).
+ * cold-start problem using Co-Engagement Bipartite Graph Edges and shared interest overlap.
  */
 export function computeLocalAdamicAdarRecommendations(
   userId: string,
   username: string,
-  campusId: string,
+  _campusId: string,
   edges: FollowEdge[],
   profiles: CreatorProfile[],
-  posts: SocialPost[] = []
+  posts: SocialPost[] = [],
+  myInterestTags: string[] = []
 ): PYMKRecommendation[] {
   const normMe = (username || userId || '').toLowerCase();
   const myDirectFollows = new Set<string>();
@@ -2134,7 +2153,7 @@ export function computeLocalAdamicAdarRecommendations(
     }
   }
 
-  // 2. Cold-Start Co-Engagement Bipartite Graph (active when user has < 5 follows or sparse graph)
+  // 2. Cold-Start Co-Engagement Bipartite Graph
   const coEngagementScores = new Map<string, number>();
   if (posts.length > 0) {
     for (const post of posts) {
@@ -2146,7 +2165,6 @@ export function computeLocalAdamicAdarRecommendations(
           (c) => !c.isAnonymous && (c.authorUsername || '').toLowerCase() === normMe
         );
 
-      // If the user engaged with a post, boost the post's author and fellow commenters
       if (iEngagedWithPost) {
         if (!post.isAnonymous && post.authorUsername) {
           const authorLower = post.authorUsername.toLowerCase();
@@ -2169,7 +2187,6 @@ export function computeLocalAdamicAdarRecommendations(
           }
         }
       } else if (!post.isAnonymous && post.authorUsername) {
-        // Even before user engagement, give active campus discussion/poll authors a cold-start velocity signal
         const authorLower = post.authorUsername.toLowerCase();
         if (authorLower !== normMe && !myDirectFollows.has(authorLower)) {
           const postSignal = Math.min(
@@ -2188,6 +2205,10 @@ export function computeLocalAdamicAdarRecommendations(
     }
   }
 
+  const normalizedInterestSet = new Set(
+    myInterestTags.map((t) => t.trim().toLowerCase()).filter(Boolean)
+  );
+
   return profiles
     .filter((p) => {
       const uLower = p.username.toLowerCase();
@@ -2199,13 +2220,20 @@ export function computeLocalAdamicAdarRecommendations(
       const coEngagementBonus = Math.min(0.85, coEngagementScores.get(uLower) || 0);
       const baseAdamic = (graphEntry ? graphEntry.score : 0.15) + coEngagementBonus;
 
-      const sameCampusBoost =
-        p.campus && campusId && p.campus.toLowerCase() === campusId.toLowerCase() ? 0.45 : 0.1;
-      const verifiedBoost = p.isVerified ? 0.2 : 0;
-      const popularityPrior = Math.log10(Math.max(1, (p.followersCount || 0) + 1)) * 0.12;
+      const candidateInterestBlob = `${p.bio || ''} ${(p.interestTags || []).join(' ')}`.toLowerCase();
+      let interestOverlapBoost = 0;
+      normalizedInterestSet.forEach((tag) => {
+        if (candidateInterestBlob.includes(tag)) {
+          interestOverlapBoost += 0.22;
+        }
+      });
+      interestOverlapBoost = Math.min(0.55, interestOverlapBoost);
+
+      const verifiedBoost = p.isVerified ? 0.22 : 0;
+      const popularityPrior = Math.log10(Math.max(1, (p.followersCount || 0) + 1)) * 0.14;
       const isFollowingYou = followersOfMe.has(uLower);
 
-      let finalScore = baseAdamic + sameCampusBoost + verifiedBoost + popularityPrior;
+      let finalScore = baseAdamic + interestOverlapBoost + verifiedBoost + popularityPrior;
       if (isFollowingYou) {
         finalScore *= 2.5;
       }
@@ -2232,9 +2260,10 @@ export async function invalidateGraphCacheForUser(
 ): Promise<void> {
   l1PymkMemoryCache.clear();
   try {
+    const authHeaders = await getSupabaseAuthHeaders();
     await fetch('/api/retention/invalidate-graph', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       body: JSON.stringify({ userId, username }),
     });
   } catch {
@@ -2269,7 +2298,6 @@ export async function executeActivationPipeline(
         const { data: targetedClusters } = await supabaseClient
           .from('lookalike_clusters')
           .select('recommended_creator_ids, recommended_room_ids')
-          .eq('campus_id', prefs.campusId)
           .contains('associated_tags', [prefs.selectedTags[0]])
           .limit(1)
           .maybeSingle();
@@ -2279,16 +2307,20 @@ export async function executeActivationPipeline(
           roomsToJoinIds = targetedClusters.recommended_room_ids || [];
         }
       } catch {
-        // Fallback to velocity-based campus cluster matching below
+        // Fallback to interest-based creator & room matching below
       }
     }
 
-    const matchedCreators = availableCreators
-      .filter(
-        (c) =>
-          c.username.toLowerCase() !== username.toLowerCase() &&
-          (!prefs.campusId || c.campus.toLowerCase() === prefs.campusId.toLowerCase() || c.isVerified)
-      )
+    const tagSet = new Set(prefs.selectedTags.map((t) => t.toLowerCase()));
+    const matchedCreators = [...availableCreators]
+      .filter((c) => c.username.toLowerCase() !== username.toLowerCase())
+      .sort((a, b) => {
+        const aTags = (a.interestTags || []).some((t) => tagSet.has(t.toLowerCase())) ? 1 : 0;
+        const bTags = (b.interestTags || []).some((t) => tagSet.has(t.toLowerCase())) ? 1 : 0;
+        if (bTags !== aTags) return bTags - aTags;
+        if (Boolean(b.isVerified) !== Boolean(a.isVerified)) return b.isVerified ? 1 : -1;
+        return (b.followersCount || 0) - (a.followersCount || 0);
+      })
       .slice(0, 3);
 
     const followedCreatorUsernames = matchedCreators.map((c) => c.username);
@@ -2296,7 +2328,6 @@ export async function executeActivationPipeline(
       creatorsToFollowIds = matchedCreators.map((c) => c.id);
     }
 
-    const tagSet = new Set(prefs.selectedTags.map((t) => t.toLowerCase()));
     const matchedRooms = [...availableRooms]
       .sort((a, b) => {
         const aMatch =
@@ -2318,11 +2349,10 @@ export async function executeActivationPipeline(
       roomsToJoinIds = matchedRooms.map((r) => r.id);
     }
 
-    const primaryTag = prefs.selectedTags[0] || 'Campus Life';
-    const campusLabel = prefs.campusId || 'Chrisland University';
+    const primaryTag = prefs.selectedTags[0] || 'Banter & Hot Takes';
     const structuralIcebreakerPrompts = [
-      `Welcome to ${campusLabel} on Bopoi! 👀 Be honest — what's your #1 unpopular opinion about ${primaryTag.toLowerCase()} this semester?`,
-      `Spotted your 3D campus character! 🔥 Drop a hot take on your story card: what's the most overrated spot on campus right now?`,
+      `Welcome to Bopoi! 👀 Be honest — what's your #1 unpopular opinion about ${primaryTag.toLowerCase()} right now?`,
+      `Your Bopoi ask link is live! 🔥 Drop a hot take on your story card: what's something everyone pretends to like?`,
     ];
 
     const nowTs = Date.now();
@@ -2411,9 +2441,10 @@ export async function triggerPostVectorGeneration(params: {
   authorCampus?: string;
 }): Promise<void> {
   try {
+    const authHeaders = await getSupabaseAuthHeaders();
     await fetch('/api/edge/vector-listener', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       body: JSON.stringify(params),
     });
   } catch {

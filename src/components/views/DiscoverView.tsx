@@ -99,7 +99,7 @@ export const DiscoverView: React.FC = () => {
   const verifiedUsernameSet = useMemo(() => {
     const set = new Set<string>();
     for (const u of accounts || []) {
-      if (u.isVerified || u.isCreator) set.add(u.username.toLowerCase());
+      if ((u.isVerified || u.isCreator) && u.username) set.add(u.username.toLowerCase());
     }
     return set;
   }, [accounts]);
@@ -134,10 +134,11 @@ export const DiscoverView: React.FC = () => {
     >();
 
     creators.forEach((c) => {
+      if (!c.username) return;
       const key = c.username.toLowerCase();
       map.set(key, {
         id: c.id,
-        name: c.name,
+        name: c.name || c.username,
         username: c.username,
         avatarUrl: c.avatarUrl || '',
         campus: c.campus || 'Nigerian Campus',
@@ -149,11 +150,12 @@ export const DiscoverView: React.FC = () => {
     });
 
     accounts.forEach((a) => {
+      if (!a.username) return;
       const key = a.username.toLowerCase();
       if (!map.has(key)) {
         map.set(key, {
           id: a.id,
-          name: a.displayName,
+          name: a.displayName || a.username,
           username: a.username,
           avatarUrl: a.avatarUrl,
           campus: a.campus || 'Nigerian Campus',
@@ -281,17 +283,22 @@ export const DiscoverView: React.FC = () => {
 
   const [redisPymkList, setRedisPymkList] = useState<PYMKRecommendation[] | null>(null);
 
+  const latestPymkInputsRef = React.useRef({ followEdges, creators, socialPosts });
+  latestPymkInputsRef.current = { followEdges, creators, socialPosts };
+
   useEffect(() => {
     let active = true;
+    const { followEdges: edgesNow, creators: creatorsNow, socialPosts: postsNow } =
+      latestPymkInputsRef.current;
     fetchPeopleYouMayKnow(
       supabase,
       user.id || 'guest',
       user.campus || 'Chrisland University',
       {
         username: user.username,
-        edges: followEdges,
-        profiles: creators,
-        posts: socialPosts,
+        edges: edgesNow,
+        profiles: creatorsNow,
+        posts: postsNow,
       }
     ).then((res) => {
       if (active && Array.isArray(res) && res.length > 0) {
@@ -301,7 +308,7 @@ export const DiscoverView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [user.id, user.username, user.campus, followEdges, creators, socialPosts.length]);
+  }, [user.id, user.username, user.campus, followEdges.length, creators.length, socialPosts.length]);
 
   const pymkCreators = useMemo<PYMKRecommendation[]>(() => {
     const localComputed = computeLocalAdamicAdarRecommendations(
@@ -315,12 +322,14 @@ export const DiscoverView: React.FC = () => {
     const baseList = redisPymkList && redisPymkList.length > 0 ? redisPymkList : localComputed;
     const byUsername = new Map<string, PYMKRecommendation>();
     baseList.forEach((item) => {
+      if (!item.username) return;
       byUsername.set(item.username.toLowerCase(), {
         ...item,
         isFollowing: isFollowingUser(item.username),
       });
     });
     creators.forEach((c) => {
+      if (!c.username) return;
       const uLower = c.username.toLowerCase();
       if (!byUsername.has(uLower)) {
         byUsername.set(uLower, {

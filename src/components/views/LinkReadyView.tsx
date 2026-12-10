@@ -178,7 +178,7 @@ export const LinkReadyView: React.FC = () => {
             onClick={() => setActiveView('home')}
             className="min-h-[48px] py-3.5 px-3 bg-[#FAF9FC] dark:bg-[#171322] hover:bg-[#F0EBFF] dark:hover:bg-[#231A45] border border-[#EAE6F0] dark:border-[#262036] text-[#191525] dark:text-[#F4F2FA] font-extrabold text-xs sm:text-sm rounded-2xl active:scale-[0.98] transition-all cursor-pointer"
           >
-            Campus Feed
+            Home Feed
           </button>
         </div>
       </div>

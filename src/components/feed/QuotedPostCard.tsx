@@ -5,6 +5,7 @@ import { BopoiAnonymousAvatar } from '../brand/BopoiAnonymousAvatar.tsx';
 import { CampusCharacterAvatar } from '../brand/character/index.ts';
 import { MentionText } from '../ui/MentionText.tsx';
 import { GifPreviewMedia } from '../ui/GifPreviewMedia.tsx';
+import { sanitizeSafeMediaUrl } from '../../utils/urlSanitizer.ts';
 
 interface QuotedPostCardProps {
   quote: QuotedPostPreview;
@@ -19,6 +20,11 @@ export const QuotedPostCard: React.FC<QuotedPostCardProps> = ({
   onRemove,
   compact = false,
 }) => {
+  const safeMediaUrl = sanitizeSafeMediaUrl(quote.mediaUrl, {
+    allowDataImage: true,
+    allowDataVideo: true,
+    allowRelativeApiMedia: true,
+  });
   return (
     <div
       onClick={onOpen}
@@ -42,7 +48,7 @@ export const QuotedPostCard: React.FC<QuotedPostCardProps> = ({
             />
           )}
           <span className="text-xs font-black text-[#191525] dark:text-[#F4F2FA] truncate">
-            {quote.isAnonymous ? 'Anonymous Student' : quote.authorName}
+            {quote.isAnonymous ? 'Anonymous' : quote.authorName}
           </span>
           {!quote.isAnonymous && quote.authorUsername && (
             <span className="text-[11px] text-[#706B7D] dark:text-[#9E97B3] truncate">
@@ -86,11 +92,11 @@ export const QuotedPostCard: React.FC<QuotedPostCardProps> = ({
         </p>
       )}
 
-      {quote.mediaUrl && (
+      {safeMediaUrl && (
         <div className="pt-1">
           {quote.mediaType === 'video' ? (
             <video
-              src={quote.mediaUrl}
+              src={safeMediaUrl}
               controls
               playsInline
               onClick={(e) => e.stopPropagation()}
@@ -98,14 +104,14 @@ export const QuotedPostCard: React.FC<QuotedPostCardProps> = ({
             />
           ) : quote.mediaType === 'image' ? (
             <img
-              src={quote.mediaUrl}
+              src={safeMediaUrl}
               alt={quote.content || quote.title || 'Attached media'}
               loading="lazy"
               className={`block w-full max-w-[260px] ${compact ? 'max-h-44' : 'max-h-56'} rounded-xl object-cover border border-black/10 dark:border-[#262036]`}
             />
           ) : (
             <GifPreviewMedia
-              url={quote.mediaUrl}
+              url={safeMediaUrl}
               alt={quote.content || quote.title || 'Reposted GIF'}
               compact
             />

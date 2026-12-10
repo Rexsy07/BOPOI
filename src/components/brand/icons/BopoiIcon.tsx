@@ -166,7 +166,7 @@ export const BopoiIcon: React.FC<BopoiIconProps> = ({
   if (normalized.includes('gaming') || normalized.includes('entertainment') || normalized === 'gaming' || normalized.includes('🎮')) {
     return <GamingIcon size={size} className={className} />;
   }
-  if (normalized.includes('music') || normalized.includes('podcast') || normalized === 'music-podcasts' || normalized.includes('🎧')) {
+  if (normalized.includes('music') || normalized.includes('podcast') || normalized.includes('pop culture') || normalized === 'music-podcasts' || normalized.includes('🎧')) {
     return <MusicPodcastsIcon size={size} className={className} />;
   }
   if (normalized.includes('tech') || normalized.includes('coding') || normalized.includes('gadget') || normalized === 'tech-coding' || normalized.includes('💻')) {
@@ -184,12 +184,12 @@ export const BopoiIcon: React.FC<BopoiIconProps> = ({
   if (normalized.includes('dating') || normalized.includes('romance') || normalized.includes('relationship') || normalized.includes('love') || normalized === 'dating-romance' || normalized.includes('💖') || normalized.includes('❤️') || normalized.includes('💘')) {
     return <DatingRomanceIcon size={size} className={className} />;
   }
-  if (normalized.includes('launch') || normalized.includes('trending') || normalized.includes('rocket') || normalized === 'launch-trending' || normalized.includes('🚀') || normalized.includes('🔥')) {
+  if (normalized.includes('launch') || normalized.includes('trending') || normalized.includes('banter') || normalized.includes('hot take') || normalized.includes('rocket') || normalized === 'launch-trending' || normalized.includes('🚀') || normalized.includes('🔥')) {
     return <LaunchTrendingIcon size={size} className={className} />;
   }
 
   // Persona & Anonymous Masks
-  if (normalized.includes('confession') || normalized.includes('secret') || normalized.includes('🤫')) {
+  if (normalized.includes('confession') || normalized.includes('secret') || normalized.includes('anonymous q&a') || normalized.includes('🤫')) {
     return <PersonaMaskIcon mask="secret-confession" size={size} className={className} />;
   }
   if (normalized.includes('owl') || normalized.includes('🦉')) {

@@ -1,8 +1,8 @@
 import { CommunityRoom, SocialPost, SocialPostType } from '../types/index.ts';
 
 export interface TrendingHashtagItem {
-  tag: string; // Always normalized with leading '#' e.g. '#CampusLife'
-  bare: string; // Without '#' e.g. 'CampusLife'
+  tag: string; // Always normalized with leading '#' e.g. '#HotTakes'
+  bare: string; // Without '#' e.g. 'HotTakes'
   count: number;
   score: number;
 }
@@ -11,7 +11,7 @@ const VALID_TAG_BODY = /^[a-zA-Z0-9_]{2,28}$/;
 
 /**
  * Normalizes any raw tag input into canonical '#Tag' format, or returns '' if invalid.
- * Keeps PascalCase/camelCase casing for readability (e.g. '#ExamWeek').
+ * Keeps PascalCase/camelCase casing for readability (e.g. '#HotTakes').
  */
 export function normalizeHashtag(raw: string): string {
   if (!raw || typeof raw !== 'string') return '';
@@ -45,7 +45,7 @@ export function parseHashtagList(input: string | string[], maxTags = 6): string[
   const result: string[] = [];
 
   for (const token of rawTokens) {
-    // Handle chained tags without spaces like '#Exams#NightClass'
+    // Handle chained tags without spaces like '#HotTakes#LateNight'
     const subTokens = token.includes('#')
       ? token.split('#').filter(Boolean)
       : [token];
@@ -155,101 +155,102 @@ export function roomMatchesHashtag(room: CommunityRoom, targetTag: string): bool
 }
 
 const CATEGORY_HASHTAG_PRESETS: Record<string, string[]> = {
-  'campus life': [
-    '#CampusLife',
-    '#HostelGist',
-    '#NightClass',
-    '#ExamWeek',
-    '#FinalYear',
-    '#Freshers',
-    '#Cafeteria',
-    '#CampusGist',
+  'banter & hot takes': [
+    '#HotTakes',
+    '#UnpopularOpinion',
+    '#Banter',
+    '#NoFilter',
+    '#PlotTwist',
+    '#MainCharacter',
+    '#RealTalk',
+    '#Relatable',
   ],
-  love: [
-    '#CampusCrush',
-    '#AnonymousConfession',
-    '#Situationship',
-    '#TalkingStage',
-    '#SecretAdmirer',
-    '#RelationshipAdvice',
+  confessions: [
+    '#Confession',
+    '#Anonymous',
+    '#LateNightThoughts',
+    '#SecretTea',
+    '#Storytime',
+    '#OffMyChest',
   ],
-  relationships: [
-    '#Relationships',
+  'dating & relationships': [
+    '#Dating',
     '#TalkingStage',
     '#Situationship',
     '#GreenFlag',
     '#RedFlag',
-    '#CampusCrush',
+    '#SecretCrush',
     '#Heartbreak',
   ],
-  school: [
-    '#ExamWeek',
-    '#CGPA',
-    '#Assignment',
-    '#LibraryVibes',
-    '#NightClass',
-    '#CourseRep',
-    '#Carryover',
+  lifestyle: [
+    '#Lifestyle',
+    '#DailyVibe',
+    '#Wellness',
+    '#Foodie',
+    '#WeekendMood',
+    '#ChillVibes',
+    '#NightOwl',
   ],
-  'tech & gadgets': [
-    '#CampusTech',
-    '#StudentDev',
-    '#AI',
-    '#Coding',
-    '#LaptopSetup',
-    '#Hackathon',
-    '#Gadgets',
-  ],
-  'tech & coding': [
-    '#CampusTech',
-    '#StudentDev',
-    '#Coding',
-    '#AI',
-    '#Hackathon',
-    '#WebDev',
-  ],
-  music: [
+  'pop culture & music': [
+    '#PopCulture',
     '#Afrobeats',
     '#Amapiano',
-    '#CampusPlaylist',
     '#NewMusic',
-    '#Freestyle',
-    '#Podcast',
+    '#Playlist',
+    '#Memes',
+    '#MovieNight',
   ],
-  money: [
+  'tech & gaming': [
+    '#TechTok',
+    '#AI',
+    '#Coding',
+    '#Gadgets',
+    '#Gaming',
+    '#Builders',
+    '#SetupCheck',
+  ],
+  'money & hustle': [
     '#SideHustle',
-    '#StudentFinance',
-    '#Sapa',
-    '#CampusBusiness',
     '#RemoteWork',
+    '#MoneyTalk',
+    '#Crypto',
+    '#CareerMove',
     '#Savings',
+    '#Freelance',
   ],
-  fashion: [
+  'fashion & style': [
     '#FitCheck',
-    '#CampusDrip',
-    '#ThriftFinds',
     '#Streetwear',
-    '#Ankara',
+    '#DripCheck',
+    '#ThriftFinds',
+    '#Skincare',
     '#OOTD',
   ],
-  'study & exam survival': [
-    '#ExamWeek',
-    '#NightClass',
-    '#CGPA',
-    '#StudyGroup',
-    '#LibraryVibes',
+  'anonymous q&a': [
+    '#AnonQA',
+    '#AskMeAnything',
+    '#SpillTheTea',
+    '#HonestHours',
+    '#Confession',
   ],
-  'hostel & dorm (food)': [
-    '#HostelGist',
-    '#HostelFood',
-    '#Roommate',
-    '#Indomie',
-    '#Cafeteria',
+  'polls & debates': [
+    '#HotDebate',
+    '#VoteNow',
+    '#UnpopularOpinion',
+    '#ThisOrThat',
+    '#BeHonest',
   ],
+  // Legacy category fallbacks
+  'campus life': ['#HotTakes', '#Banter', '#Relatable', '#Vibes'],
+  love: ['#SecretCrush', '#Confession', '#Situationship', '#TalkingStage'],
+  relationships: ['#Dating', '#TalkingStage', '#Situationship', '#GreenFlag', '#RedFlag'],
+  music: ['#Afrobeats', '#Amapiano', '#NewMusic', '#Playlist', '#PopCulture'],
+  money: ['#SideHustle', '#RemoteWork', '#MoneyTalk', '#Freelance'],
+  fashion: ['#FitCheck', '#Streetwear', '#ThriftFinds', '#OOTD'],
 };
 
 /**
- * Returns tailored, easy-to-tap Nigerian campus hashtag suggestions based on category & post type.
+ * Returns tailored, easy-to-tap Gen-Z hashtag suggestions based on category & post type.
  */
 export function getCategorySuggestedHashtags(
   category: string,
@@ -261,15 +262,15 @@ export function getCategorySuggestedHashtags(
     Object.entries(CATEGORY_HASHTAG_PRESETS).find(([k]) =>
       catLower.includes(k) || k.includes(catLower)
     )?.[1] ||
-    CATEGORY_HASHTAG_PRESETS['campus life'];
+    CATEGORY_HASHTAG_PRESETS['banter & hot takes'];
 
   const typeTags: string[] =
     postType === 'confession'
       ? ['#Confession', '#Anonymous']
       : postType === 'poll'
-      ? ['#CampusPoll', '#VoteNow']
+      ? ['#VoteNow', '#HotPoll']
       : postType === 'discussion'
-      ? ['#CampusDebate', '#UnpopularOpinion']
+      ? ['#HotDebate', '#UnpopularOpinion']
       : [];
 
   return parseHashtagList([...typeTags, ...base], 10);

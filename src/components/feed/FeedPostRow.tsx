@@ -194,7 +194,8 @@ export const FeedPostRow: React.FC<FeedPostRowProps> = ({
   const isOwnPost = Boolean(
     (user.id && post.authorUserId === user.id) ||
       (!post.isAnonymous &&
-        post.authorUsername.toLowerCase() === (user.username || '').toLowerCase())
+        Boolean(user.username) &&
+        (post.authorUsername || '').toLowerCase() === (user.username || '').toLowerCase())
   );
 
   const canFollowAuthor = Boolean(
@@ -566,7 +567,7 @@ export const FeedPostRow: React.FC<FeedPostRowProps> = ({
                             targetType: 'social_post',
                             targetId: post.id,
                             targetLabel: post.type || 'post',
-                            targetPreview: post.content.slice(0, 140),
+                            targetPreview: (post.content || post.title || '').slice(0, 140),
                           });
                         }
                       }}
@@ -899,7 +900,7 @@ export const FeedPostRow: React.FC<FeedPostRowProps> = ({
                         targetType: 'social_post',
                         targetId: post.id,
                         targetLabel: post.type || 'post',
-                        targetPreview: post.content.slice(0, 140),
+                        targetPreview: (post.content || post.title || '').slice(0, 140),
                       });
                     }
                   }}

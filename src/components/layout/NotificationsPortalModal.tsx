@@ -222,8 +222,8 @@ export const NotificationsPortalModal: React.FC<NotificationsPortalModalProps> =
               </p>
               <p className="text-xs text-[#706B7D] dark:text-[#9E97B3] max-w-xs mx-auto">
                 {filterTab === 'unread'
-                  ? 'You have read all your campus notifications.'
-                  : 'When students send you anonymous messages, react to your posts, or follow you, updates appear here.'}
+                  ? 'You have read all your notifications.'
+                  : 'When people send you anonymous messages, react to your posts, or follow you, updates appear here.'}
               </p>
               {filterTab === 'unread' && (
                 <button
@@ -315,7 +315,7 @@ export const NotificationsPortalModal: React.FC<NotificationsPortalModalProps> =
 
         <div className="pt-3 border-t border-[#EAE6F0] dark:border-[#262036] flex items-center justify-between text-xs shrink-0 bg-white dark:bg-[#0E0C14]">
           <span className="text-[11px] text-[#706B7D] dark:text-[#9E97B3] font-medium">
-            Campus updates &amp; alerts
+            Real-time updates &amp; alerts
           </span>
           <button
             type="button"

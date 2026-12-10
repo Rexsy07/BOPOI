@@ -84,7 +84,7 @@ export const DesktopDiscoveryRail: React.FC = () => {
     );
     const list = rec.length > 0 ? rec : creators;
     return list
-      .filter((c) => c.username.toLowerCase() !== (user.username || '').toLowerCase())
+      .filter((c) => Boolean(c.username) && (c.username || '').toLowerCase() !== (user.username || '').toLowerCase())
       .slice(0, 3);
   }, [user.id, user.username, user.campus, followEdges, creators, socialPosts]);
 

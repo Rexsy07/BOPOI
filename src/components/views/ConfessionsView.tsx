@@ -14,7 +14,7 @@ export const ConfessionsView: React.FC = () => {
   const verifiedUsernameSet = useMemo(() => {
     const set = new Set<string>();
     for (const u of accounts || []) {
-      if (u.isVerified || u.isCreator) set.add(u.username.toLowerCase());
+      if ((u.isVerified || u.isCreator) && u.username) set.add(u.username.toLowerCase());
     }
     return set;
   }, [accounts]);

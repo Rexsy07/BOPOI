@@ -21,8 +21,8 @@ export interface PersonaMaskDefinition {
 export const ANONYMOUS_PERSONA_MASKS: PersonaMaskDefinition[] = [
   {
     id: 'masked-student',
-    name: 'Masked Student',
-    tagline: 'Anonymous Founder',
+    name: 'Mystery Mask',
+    tagline: 'Anonymous Host',
     legacyEmoji: '🎭',
     iconComponent: MaskedStudentIcon,
   },
@@ -36,27 +36,27 @@ export const ANONYMOUS_PERSONA_MASKS: PersonaMaskDefinition[] = [
   {
     id: 'secret-confession',
     name: 'Secret Confession',
-    tagline: 'Silent Brain',
+    tagline: 'No Filter',
     legacyEmoji: '🤫',
     iconComponent: SecretConfessionIcon,
   },
   {
     id: 'midnight-scholar',
-    name: 'Midnight Scholar',
-    tagline: 'Deep Thinker',
+    name: 'Deep Thinker',
+    tagline: '3AM Thoughts',
     legacyEmoji: '🧠',
     iconComponent: MidnightScholarIcon,
   },
   {
     id: 'hostel-phantom',
-    name: 'Hostel Phantom',
-    tagline: 'Ghost Student',
+    name: 'Midnight Phantom',
+    tagline: 'Shadow Lurker',
     legacyEmoji: '👻',
     iconComponent: HostelPhantomIcon,
   },
   {
     id: 'campus-rebel',
-    name: 'Campus Rebel',
+    name: 'Plot Twist',
     tagline: 'Hot Takes',
     legacyEmoji: '⚡',
     iconComponent: CampusRebelIcon,
@@ -78,7 +78,7 @@ export const ANONYMOUS_PERSONA_MASKS: PersonaMaskDefinition[] = [
   {
     id: 'neon-panther',
     name: 'Neon Panther',
-    tagline: 'Campus Insider',
+    tagline: 'Vibe Curator',
     legacyEmoji: '🐾',
     iconComponent: NeonPantherIcon,
   },

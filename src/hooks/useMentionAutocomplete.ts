@@ -93,16 +93,15 @@ export function buildMentionCandidates(options: {
         name: p.name || u,
         username: u,
         avatarUrl: p.avatarUrl,
-        campus: p.campus || 'Campus',
         isAnon: false,
         category: 'recent',
         badge: p.badge || 'In Thread',
-        detail: p.detail || p.campus || 'Active here',
+        detail: p.detail || 'Active here',
       });
     }
   });
 
-  // 2. Recently mentioned students from localStorage
+  // 2. Recently mentioned people from localStorage
   const recentHandles = getRecentMentionUsernames();
   recentHandles.forEach((clean) => {
     if (!isValidHandle(clean) || seen.has(clean)) return;
@@ -113,28 +112,28 @@ export function buildMentionCandidates(options: {
 
     if (matchedCreator) {
       seen.add(clean);
+      const topicHint = matchedCreator.interestTags?.slice(0, 2).join(', ');
       list.push({
         id: `recent-${clean}`,
         name: matchedCreator.name || clean,
         username: clean,
         avatarUrl: matchedCreator.avatarUrl,
-        campus: matchedCreator.campus || 'Campus',
         category: 'recent',
         badge: 'Recently Mentioned',
-        detail: matchedCreator.campus || 'Campus Student',
+        detail: topicHint || 'Bopoi Creator',
         followersCount: matchedCreator.followersCount || 0,
       });
     } else if (matchedAccount) {
       seen.add(clean);
+      const topicHint = matchedAccount.interestTags?.slice(0, 2).join(', ');
       list.push({
         id: `recent-${clean}`,
         name: matchedAccount.displayName || clean,
         username: clean,
         avatarUrl: matchedAccount.avatarUrl,
-        campus: matchedAccount.campus || 'Campus',
         category: 'recent',
         badge: 'Recently Mentioned',
-        detail: matchedAccount.campus || 'Campus Student',
+        detail: topicHint || 'Bopoi Member',
         followersCount: matchedAccount.followersCount || 0,
       });
     }
@@ -154,9 +153,8 @@ export function buildMentionCandidates(options: {
         name: cr.name || u,
         username: u,
         avatarUrl: cr.avatarUrl,
-        campus: cr.campus || 'Campus',
         category: 'trending',
-        badge: idx < 3 ? `#${idx + 1} Trending` : 'Campus Student',
+        badge: idx < 3 ? `#${idx + 1} Trending` : 'Creator',
         detail: `${(cr.followersCount || 0).toLocaleString()} followers`,
         followersCount: cr.followersCount || 0,
       });
@@ -169,15 +167,15 @@ export function buildMentionCandidates(options: {
     const u = acc.username.replace(/^@/, '').toLowerCase().trim();
     if (isValidHandle(u) && !seen.has(u)) {
       seen.add(u);
+      const topicHint = acc.interestTags?.slice(0, 2).join(', ');
       list.push({
         id: acc.id || `acc-${idx}`,
         name: acc.displayName || u,
         username: u,
         avatarUrl: acc.avatarUrl,
-        campus: acc.campus || 'Campus',
         category: 'trending',
-        badge: 'Campus Student',
-        detail: acc.campus || 'Campus Student',
+        badge: 'Member',
+        detail: topicHint || 'Bopoi Member',
         followersCount: acc.followersCount || 0,
       });
     }

@@ -416,7 +416,7 @@ export const RoomsView: React.FC = () => {
   const exactSearchMatch = useMemo(() => {
     if (!trimmedSearch) return true;
     const lower = trimmedSearch.toLowerCase();
-    return rooms.some((r) => r.name.toLowerCase() === lower);
+    return rooms.some((r) => (r.name || '').toLowerCase() === lower);
   }, [rooms, trimmedSearch]);
 
   const directoryHeading = useMemo(() => {

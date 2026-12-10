@@ -25,13 +25,13 @@ export const SiteFooter: React.FC = () => {
               <span className="text-2xl font-black tracking-tight text-white">
                 Bopo<span className="relative inline-block">ı<span className="absolute -top-1 right-0 w-2 h-2 bg-[#FFC928] rounded-full" /></span>
               </span>
-              <p className="text-xs text-white/70 font-medium">Your Campus, All in One Place</p>
+              <p className="text-xs text-white/70 font-medium">Real Talk, Zero Filter</p>
             </div>
           </div>
 
           <div className="flex flex-col items-center md:items-end">
             <span className="text-xs text-white/70 font-semibold">
-              Anonymous Q&amp;A, live campus rooms, and student threads.
+              Anonymous Q&amp;A, live topic rooms, and honest threads.
             </span>
           </div>
         </div>
@@ -115,7 +115,7 @@ export const SiteFooter: React.FC = () => {
           </div>
 
           <p className="text-[11px] text-white/40">
-            © {new Date().getFullYear()} Bopoi. Built for campus life.
+            © {new Date().getFullYear()} Bopoi. Made for real conversations.
           </p>
         </div>
       </div>

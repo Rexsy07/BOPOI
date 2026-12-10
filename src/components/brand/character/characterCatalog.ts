@@ -226,7 +226,7 @@ export const HAIR_OPTIONS: HairOption[] = [
   { id: 'varsity-cap', name: 'Varsity Snapback', category: 'headgear' },
   { id: 'studio-headphones', name: 'Fade + Headphones', category: 'headgear' },
   { id: 'street-beanie', name: 'Ribbed Knit Beanie', category: 'headgear' },
-  { id: 'royal-crown', name: 'Campus Royalty Crown', category: 'headgear' },
+  { id: 'royal-crown', name: 'Royal Crown', category: 'headgear' },
   { id: 'bucket-hat', name: 'Festival Bucket Hat', category: 'headgear' },
   { id: 'cyber-hood', name: 'Streetwear Hoodie Up', category: 'headgear' },
 ];
@@ -296,7 +296,7 @@ export const EYES_EXPRESSION_OPTIONS: EyesExpressionOption[] = [
   { id: 'winking-vibe', name: 'Playful Wink' },
   { id: 'starstruck', name: 'Starstruck Hype' },
   { id: 'cool-smirk', name: 'Unbothered Smirk' },
-  { id: 'laughing-joy', name: 'Big Campus Laugh' },
+  { id: 'laughing-joy', name: 'Big Laugh' },
   { id: 'focused-scholar', name: 'Focused Vibe' },
   { id: 'tongue-out', name: 'Cheeky Vibe' },
 ];
@@ -315,7 +315,7 @@ export const CHARACTER_MOODS: CharacterMoodOption[] = [
     name: 'Hyped',
     label: 'Hyped',
     emoji: '🔥',
-    tagline: 'Pure campus excitement',
+    tagline: 'Pure good energy',
     eyesId: 'chill-grin',
   },
   {
@@ -331,7 +331,7 @@ export const CHARACTER_MOODS: CharacterMoodOption[] = [
     name: 'Starstruck',
     label: 'Starstruck',
     emoji: '🤩',
-    tagline: 'Mind blown on campus',
+    tagline: 'Mind completely blown',
     eyesId: 'starstruck',
   },
   {
@@ -339,7 +339,7 @@ export const CHARACTER_MOODS: CharacterMoodOption[] = [
     name: 'Unbothered',
     label: 'Unbothered',
     emoji: '😏',
-    tagline: 'Too cool for 8am lectures',
+    tagline: 'Too cool for drama',
     eyesId: 'cool-smirk',
   },
   {
@@ -347,7 +347,7 @@ export const CHARACTER_MOODS: CharacterMoodOption[] = [
     name: 'Laughing',
     label: 'Laughing',
     emoji: '😂',
-    tagline: 'Crying from campus gist',
+    tagline: 'Crying from the tea',
     eyesId: 'laughing-joy',
   },
   {
@@ -355,7 +355,7 @@ export const CHARACTER_MOODS: CharacterMoodOption[] = [
     name: 'Locked In',
     label: 'Locked In',
     emoji: '🤓',
-    tagline: 'First-class scholar mode',
+    tagline: 'Locked-in focus mode',
     eyesId: 'focused-scholar',
   },
   {
@@ -372,7 +372,7 @@ export const EYEWEAR_OPTIONS: EyewearOption[] = [
   { id: 'none', name: 'No Eyewear' },
   { id: 'wayfarer-shades', name: 'Dark Stunner Shades' },
   { id: 'cyber-visor', name: 'Neon Cyber Visor' },
-  { id: 'scholar-frames', name: 'Clear Scholar Frames' },
+  { id: 'scholar-frames', name: 'Clear Studio Frames' },
   { id: 'gold-aviators', name: 'Gold Rim Aviators' },
   { id: 'clout-goggles', name: 'Retro Oval Clout' },
   { id: 'rose-tint', name: 'Sunset Tint Lenses' },
@@ -389,7 +389,7 @@ export const OUTFIT_OPTIONS: OutfitOption[] = [
   },
   {
     id: 'varsity-jacket',
-    name: 'Campus Varsity Jacket',
+    name: 'Street Varsity Jacket',
     primary: '#1E1B2E',
     secondary: '#F8FAFC',
     accent: '#FF922E',
@@ -459,8 +459,8 @@ export const DEFAULT_CHARACTER_CONFIG: CharacterConfig = {
 export const CHARACTER_PRESETS: CharacterPresetOption[] = [
   {
     id: 'unilag-scholar',
-    name: 'Campus Scholar',
-    label: 'Scholar',
+    name: 'Deep Thinker',
+    label: 'Thinker',
     badge: 'Popular',
     config: {
       auraId: 'royal-violet',
@@ -507,7 +507,7 @@ export const CHARACTER_PRESETS: CharacterPresetOption[] = [
   },
   {
     id: 'campus-royalty',
-    name: 'Campus Royalty',
+    name: 'Main Character',
     label: 'Royalty',
     badge: 'VIP',
     config: {
@@ -595,7 +595,7 @@ export function applyMoodToAvatarUrl(
 }
 
 export function generateDeterministicCharacter(seed: string): CharacterConfig {
-  const cleanSeed = String(seed || 'bopoi_student').trim().toLowerCase();
+  const cleanSeed = String(seed || 'bopoi_user').trim().toLowerCase();
   const h1 = hashSeed(cleanSeed);
   const h2 = hashSeed(cleanSeed + '_layer2');
   const h3 = hashSeed(cleanSeed + '_layer3');
@@ -682,7 +682,7 @@ export function parseCharacterConfig(
     }
   }
 
-  return generateDeterministicCharacter(fallbackSeed || value || 'bopoi_student');
+  return generateDeterministicCharacter(fallbackSeed || value || 'bopoi_user');
 }
 
 export function randomizeCharacterConfig(): CharacterConfig {

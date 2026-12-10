@@ -14,12 +14,12 @@ const LAUNCH_OPTIONS: LaunchOption[] = [
   {
     id: 'home',
     label: 'Home',
-    description: 'Campus feed, confessions & live rooms',
+    description: 'Live feed, confessions & topic rooms',
   },
   {
     id: 'discover',
     label: 'Discover',
-    description: 'Trending topics, polls & students',
+    description: 'Trending topics, polls & people',
   },
   {
     id: 'inbox',

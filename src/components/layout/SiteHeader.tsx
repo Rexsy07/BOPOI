@@ -140,13 +140,13 @@ export const SiteHeader: React.FC = () => {
 
         {/* Zone 3: Right Actions */}
         <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
-          {/* Night Campus 1-Tap Theme Toggle */}
+          {/* Midnight Dark 1-Tap Theme Toggle */}
           <button
             type="button"
             onClick={toggleTheme}
             className="w-11 h-11 rounded-full hover:bg-[#FAF9FC] dark:hover:bg-[#171322] text-[#191525] dark:text-[#F4F2FA] transition-colors cursor-pointer flex items-center justify-center shrink-0"
-            title={theme === 'dark' ? 'Switch to Crisp White mode' : 'Switch to Night Campus dark mode'}
-            aria-label={theme === 'dark' ? 'Switch to Crisp White mode' : 'Switch to Night Campus dark mode'}
+            title={theme === 'dark' ? 'Switch to Crisp White mode' : 'Switch to Midnight Dark mode'}
+            aria-label={theme === 'dark' ? 'Switch to Crisp White mode' : 'Switch to Midnight Dark mode'}
           >
             {theme === 'dark' ? (
               <Sun className="w-[18px] h-[18px] text-[#FFD24A] shrink-0" strokeWidth={2.1} />
@@ -207,8 +207,8 @@ export const SiteHeader: React.FC = () => {
                 setUserDropdownOpen(false);
               }}
               className="relative w-11 h-11 rounded-full hover:bg-[#FAF9FC] dark:hover:bg-[#171322] text-[#191525] dark:text-[#F4F2FA] transition-colors cursor-pointer flex items-center justify-center shrink-0"
-              title="Campus Notifications"
-              aria-label="Campus Notifications"
+              title="Notifications"
+              aria-label="Notifications"
             >
               <Bell className="w-[19px] h-[19px] shrink-0" strokeWidth={2.1} />
               {isLoggedIn && unreadNotificationsCount > 0 && (
@@ -285,7 +285,7 @@ export const SiteHeader: React.FC = () => {
                     <div className="pb-2.5 flex items-center justify-between">
                       <div className="flex flex-col">
                         <span className="font-semibold text-[#191525] dark:text-[#F4F2FA]">
-                          Night Campus Theme
+                          Midnight Dark Theme
                         </span>
                         <span className="text-[10px] text-[#706B7D] dark:text-[#9E97B3]">
                           {theme === 'dark' ? 'Dark obsidian mode active' : 'Crisp white mode active'}
@@ -299,7 +299,7 @@ export const SiteHeader: React.FC = () => {
                             ? 'bg-[#5420F5] justify-end'
                             : 'bg-[#EAE6F0] justify-start'
                         }`}
-                        aria-label="Toggle Night Campus Theme"
+                        aria-label="Toggle Midnight Dark Theme"
                       >
                         <span className="w-4 h-4 rounded-full bg-white shadow-xs" />
                       </button>
@@ -430,7 +430,7 @@ export const SiteHeader: React.FC = () => {
         </div>
       </div>
 
-      {/* Campus Broadcast Banner on mobile/standalone */}
+      {/* Announcement Broadcast Banner on mobile/standalone */}
       {activeAnnouncement && activeView !== 'admin' && (
         <div
           onClick={() => setActiveView(activeAnnouncement.actionView || 'home')}
@@ -446,7 +446,12 @@ export const SiteHeader: React.FC = () => {
             <div className="flex items-center gap-2 min-w-0">
               <CampusMegaphoneIcon size={15} />
               <span className="font-black text-[11px] text-[#FFC928] shrink-0">
-                {activeAnnouncement.campus}:
+                {activeAnnouncement.campus &&
+                activeAnnouncement.campus !== 'All Campuses' &&
+                activeAnnouncement.campus !== 'All Users'
+                  ? activeAnnouncement.campus
+                  : 'Announcement'}
+                :
               </span>
               <span className="font-bold truncate">{activeAnnouncement.title}</span>
             </div>

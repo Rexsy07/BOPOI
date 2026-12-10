@@ -8,6 +8,7 @@ import {
 } from '../../types/index.ts';
 import { CampusCharacterAvatar } from '../brand/character/index.ts';
 import { ADMIN_SQL_MIGRATION_SCRIPT } from '../../data/adminSqlScript.ts';
+import { sanitizeSafeMediaUrl } from '../../utils/urlSanitizer.ts';
 import {
   BopoiIcon,
   BopoiSearchIcon,
@@ -198,7 +199,7 @@ export const AdminConsoleView: React.FC = () => {
           map.set(key, {
             id: p.authorUserId || `usr_${key}`,
             username: p.authorUsername,
-            displayName: p.authorName,
+            displayName: p.authorName || p.authorUsername,
             email: `${key}@bopoi.edu.ng`,
             avatarUrl: p.authorAvatar || user.avatarUrl,
             bio: `Student at ${p.authorCampus || 'Chrisland University'}`,
@@ -239,8 +240,8 @@ export const AdminConsoleView: React.FC = () => {
       if (!userSearch.trim()) return true;
       const q = userSearch.toLowerCase();
       return (
-        u.username.toLowerCase().includes(q) ||
-        u.displayName.toLowerCase().includes(q) ||
+        (u.username || '').toLowerCase().includes(q) ||
+        (u.displayName || '').toLowerCase().includes(q) ||
         (u.email || '').toLowerCase().includes(q) ||
         (u.campus || '').toLowerCase().includes(q)
       );
@@ -256,10 +257,10 @@ export const AdminConsoleView: React.FC = () => {
       if (!postSearch.trim()) return true;
       const q = postSearch.toLowerCase();
       return (
-        p.content.toLowerCase().includes(q) ||
+        (p.content || '').toLowerCase().includes(q) ||
         (p.title || '').toLowerCase().includes(q) ||
-        p.authorName.toLowerCase().includes(q) ||
-        p.authorUsername.toLowerCase().includes(q) ||
+        (p.authorName || '').toLowerCase().includes(q) ||
+        (p.authorUsername || '').toLowerCase().includes(q) ||
         (p.category || '').toLowerCase().includes(q)
       );
     });
@@ -270,9 +271,9 @@ export const AdminConsoleView: React.FC = () => {
       if (!roomSearch.trim()) return true;
       const q = roomSearch.toLowerCase();
       return (
-        r.name.toLowerCase().includes(q) ||
-        r.description.toLowerCase().includes(q) ||
-        r.category.toLowerCase().includes(q)
+        (r.name || '').toLowerCase().includes(q) ||
+        (r.description || '').toLowerCase().includes(q) ||
+        (r.category || '').toLowerCase().includes(q)
       );
     });
   }, [rooms, roomSearch]);
@@ -282,9 +283,9 @@ export const AdminConsoleView: React.FC = () => {
       if (!inboxSearch.trim()) return true;
       const q = inboxSearch.toLowerCase();
       return (
-        m.text.toLowerCase().includes(q) ||
-        m.recipientUsername.toLowerCase().includes(q) ||
-        Boolean(m.comments?.some((c) => c.text.toLowerCase().includes(q)))
+        (m.text || '').toLowerCase().includes(q) ||
+        (m.recipientUsername || '').toLowerCase().includes(q) ||
+        Boolean(m.comments?.some((c) => (c.text || '').toLowerCase().includes(q)))
       );
     });
   }, [allPlatformMessages, inboxSearch]);
@@ -845,7 +846,7 @@ export const AdminConsoleView: React.FC = () => {
                         return;
                       }
                       const matched = allUsersDirectory.find(
-                        (item) => item.username.toLowerCase() === clean
+                        (item) => (item.username || '').toLowerCase() === clean
                       );
                       const currentlyVerified = Boolean(matched?.isVerified || matched?.isCreator);
                       adminUpdateUser(matched?.id || clean, {
@@ -1930,25 +1931,33 @@ export const AdminConsoleView: React.FC = () => {
                                     <span className="text-[10px] font-mono text-[#706B7D] ml-2">
                                       {m.createdAt}
                                     </span>
-                                    {m.mediaUrl && (
-                                      <div className="mt-1">
-                                        {m.mediaType === 'video' ? (
-                                          <video
-                                            src={m.mediaUrl}
-                                            controls
-                                            playsInline
-                                            preload="metadata"
-                                            className="max-h-28 rounded-xl border border-[#EAE6F0]"
-                                          />
-                                        ) : (
-                                          <img
-                                            src={m.mediaUrl}
-                                            alt={m.text || 'Room media'}
-                                            className="max-h-28 rounded-xl border border-[#EAE6F0] object-cover"
-                                          />
-                                        )}
-                                      </div>
-                                    )}
+                                    {(() => {
+                                      const safeAdminMediaUrl = sanitizeSafeMediaUrl(m.mediaUrl, {
+                                        allowDataImage: true,
+                                        allowDataVideo: true,
+                                        allowRelativeApiMedia: true,
+                                      });
+                                      if (!safeAdminMediaUrl) return null;
+                                      return (
+                                        <div className="mt-1">
+                                          {m.mediaType === 'video' ? (
+                                            <video
+                                              src={safeAdminMediaUrl}
+                                              controls
+                                              playsInline
+                                              preload="metadata"
+                                              className="max-h-28 rounded-xl border border-[#EAE6F0]"
+                                            />
+                                          ) : (
+                                            <img
+                                              src={safeAdminMediaUrl}
+                                              alt={m.text || 'Room media'}
+                                              className="max-h-28 rounded-xl border border-[#EAE6F0] object-cover"
+                                            />
+                                          )}
+                                        </div>
+                                      );
+                                    })()}
                                     {m.text && (
                                       <p className="text-xs text-[#191525] mt-0.5 break-words">
                                         {m.text}

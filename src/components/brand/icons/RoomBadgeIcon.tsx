@@ -5,6 +5,7 @@ import {
   parseRoomIcon,
   deriveMonogramFromName,
 } from '../../../utils/roomIconConfig.ts';
+import { sanitizeSafeMediaUrl } from '../../../utils/urlSanitizer.ts';
 
 interface RoomBadgeIconProps {
   iconEmoji?: string;
@@ -48,7 +49,15 @@ export const RoomBadgeIcon: React.FC<RoomBadgeIconProps> = ({
     setImgError(false);
   }, [config.value]);
 
-  const isImageMode = config.mode === 'image' && Boolean(config.value) && !imgError;
+  const safeImageUrl =
+    config.mode === 'image'
+      ? sanitizeSafeMediaUrl(config.value, {
+          allowDataImage: true,
+          allowDataVideo: false,
+          allowRelativeApiMedia: true,
+        })
+      : undefined;
+  const isImageMode = Boolean(safeImageUrl) && !imgError;
 
   return (
     <div
@@ -71,9 +80,9 @@ export const RoomBadgeIcon: React.FC<RoomBadgeIconProps> = ({
             : 'bg-[#F0EBFF] border-2 border-dashed border-[#5420F5]/35 text-[#5420F5]'
         }`}
       >
-        {isImageMode ? (
+        {isImageMode && safeImageUrl ? (
           <img
-            src={config.value}
+            src={safeImageUrl}
             alt={roomName ? `#${roomName} icon` : 'Room icon'}
             onError={() => setImgError(true)}
             className="w-full h-full object-cover select-none pointer-events-none"

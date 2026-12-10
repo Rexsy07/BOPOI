@@ -19,19 +19,19 @@ const HERO_DEMOS = [
     id: 'ask',
     label: 'Ask Link',
     question: "What's your honest first impression of me?",
-    reply: 'Always calm before 8am lectures and carries everyone through group projects.',
+    reply: 'Always calm under pressure and somehow has the best playlist for every mood.',
   },
   {
     id: 'confess',
     label: 'Hot Take',
-    question: 'Unpopular opinion about hostel life right now?',
-    reply: 'Mid-semester suya runs at 11pm solve more stress than reading the same slide 4 times.',
+    question: 'Unpopular opinion everyone pretends to agree with?',
+    reply: 'Late-night street food at 11pm hits harder than any overpriced brunch spot.',
   },
   {
     id: 'secret',
     label: 'Secret DM',
-    question: 'Drop a clue about who your campus crush is…',
-    reply: 'Front row in Software Engineering, always wearing oversized hoodies.',
+    question: 'Drop a clue about who you have been texting lately…',
+    reply: 'Always online past midnight and still wearing that oversized dark hoodie.',
   },
 ];
 
@@ -48,15 +48,15 @@ export const HomeLandingView: React.FC = () => {
           {/* Left Column: Headline & Primary Conversion */}
           <div className="lg:col-span-7 flex flex-col items-center lg:items-start text-center lg:text-left">
             <span className="text-xs sm:text-sm font-extrabold text-[#FFC928] mb-3">
-              Campus Feed · Live Rooms · Anonymous Q&amp;A
+              Social Feed · Live Rooms · Anonymous Q&amp;A
             </span>
 
             <h1 className="text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-black tracking-tight leading-[1.08] text-white [text-wrap:balance]">
-              Ask anonymously. Talk openly on campus.
+              Ask anonymously. Talk unfiltered.
             </h1>
 
             <p className="mt-5 text-base sm:text-lg text-white/85 max-w-xl leading-relaxed">
-              Claim your personal Bopoi link for anonymous Q&amp;As, join live masked campus rooms,
+              Claim your personal Bopoi link for anonymous Q&amp;As, join live masked topic rooms,
               and turn secret messages into custom Story cards for WhatsApp Status and Instagram.
             </p>
 
@@ -76,7 +76,7 @@ export const HomeLandingView: React.FC = () => {
                 onClick={() => setActiveView('home')}
                 className="w-full sm:w-auto min-h-[50px] px-6 py-3.5 bg-white/15 hover:bg-white/25 text-white font-bold text-base rounded-2xl border border-white/20 transition-all cursor-pointer backdrop-blur-sm"
               >
-                Explore Campus Feed
+                Explore the Feed
               </button>
             </div>
 
@@ -84,7 +84,7 @@ export const HomeLandingView: React.FC = () => {
             <div className="mt-7 flex items-center gap-3.5 text-xs text-white/80 flex-wrap justify-center lg:justify-start">
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                <span>Instant campus link</span>
+                <span>Instant ask link</span>
               </span>
               <span>·</span>
               <span className="inline-flex items-center gap-1.5">
@@ -127,7 +127,10 @@ export const HomeLandingView: React.FC = () => {
                     />
                   </div>
                   <span className="text-xs text-[#5420F5] dark:text-[#9B82FF] font-semibold">
-                    @{user.username} · {user.campus || 'Campus'}
+                    @{user.username}
+                    {user.interestTags && user.interestTags.length > 0
+                      ? ` · ${user.interestTags[0]}`
+                      : ''}
                   </span>
                 </div>
               </div>
@@ -167,7 +170,7 @@ export const HomeLandingView: React.FC = () => {
                   <BopoiAnonymousAvatar size="sm" idPrefix="hero-anon" />
                   <div>
                     <span className="text-xs font-bold text-[#191525] dark:text-[#F4F2FA] block">
-                      Anonymous Student
+                      Anonymous
                     </span>
                     <span className="text-[10px] text-[#706B7D] dark:text-[#9E97B3] block leading-none">
                       Sent via bopoi.com/@{user.username}/ask
@@ -204,7 +207,7 @@ export const HomeLandingView: React.FC = () => {
         </div>
       </section>
 
-      {/* Live Campus Proof Metrics Strip */}
+      {/* Live Community Proof Metrics Strip */}
       <section className="w-full border-b border-[#EAE6F0] dark:border-[#262036] bg-white dark:bg-[#0E0C14]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 grid grid-cols-3 gap-4 text-center tabular-nums">
           <div>
@@ -212,7 +215,7 @@ export const HomeLandingView: React.FC = () => {
               {socialPosts.length}
             </p>
             <p className="text-[11px] sm:text-xs font-semibold text-[#706B7D] dark:text-[#9E97B3] mt-0.5">
-              Campus threads &amp; polls
+              Posts, confessions &amp; polls
             </p>
           </div>
           <div className="border-x border-[#EAE6F0] dark:border-[#262036]">
@@ -228,7 +231,7 @@ export const HomeLandingView: React.FC = () => {
               {creators.length}
             </p>
             <p className="text-[11px] sm:text-xs font-semibold text-[#706B7D] dark:text-[#9E97B3] mt-0.5">
-              Student profiles
+              Community profiles
             </p>
           </div>
         </div>
@@ -239,20 +242,20 @@ export const HomeLandingView: React.FC = () => {
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-10 pb-6 border-b border-[#EAE6F0] dark:border-[#262036]">
           <div>
             <h2 className="text-2xl sm:text-3xl font-black text-[#191525] dark:text-[#F4F2FA] tracking-tight [text-wrap:balance]">
-              How Bopoi works on campus
+              How Bopoi works
             </h2>
             <p className="text-sm text-[#706B7D] dark:text-[#9E97B3] mt-1.5">
-              Claim your handle once and plug directly into Threads feeds, live rooms, and secret DMs.
+              Claim your handle once and plug directly into social feeds, live rooms, and secret DMs.
             </p>
           </div>
 
           <div className="flex items-center gap-4 text-xs font-bold text-[#706B7D] dark:text-[#9E97B3] flex-wrap">
             <span className="inline-flex items-center gap-1.5">
-              <YourCampusIcon size={18} /> Nigerian Campuses
+              <YourCampusIcon size={18} /> Gen-Z Community
             </span>
             <span>·</span>
             <span className="inline-flex items-center gap-1.5">
-              <RealPeopleIcon size={18} /> Verified Student Circles
+              <RealPeopleIcon size={18} /> Verified Profiles
             </span>
             <span>·</span>
             <span className="inline-flex items-center gap-1.5">
@@ -266,7 +269,7 @@ export const HomeLandingView: React.FC = () => {
             {
               num: '01.',
               title: 'Claim Your Handle',
-              desc: 'Lock in your bopoi.com/@username/ask link and customize your 3D campus avatar.',
+              desc: 'Lock in your bopoi.com/@username/ask link and customize your 3D avatar.',
             },
             {
               num: '02.',
@@ -281,7 +284,7 @@ export const HomeLandingView: React.FC = () => {
             {
               num: '04.',
               title: 'Publish Story Cards',
-              desc: 'Turn favorite questions into crisp 9:16 PNG Story cards or share to the Campus Feed.',
+              desc: 'Turn favorite questions into crisp 9:16 PNG Story cards or share straight to the Feed.',
             },
           ].map((step) => (
             <div key={step.num} className="p-6 flex flex-col justify-between gap-4">
@@ -307,14 +310,14 @@ export const HomeLandingView: React.FC = () => {
           <div>
             <div className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 text-xs font-extrabold mb-2">
               <SafetyShieldBadgeIcon size={16} />
-              <span>Campus Safety Shield</span>
+              <span>Community Safety Shield</span>
             </div>
             <h2 className="text-2xl sm:text-3xl font-black text-[#191525] dark:text-[#F4F2FA] tracking-tight [text-wrap:balance]">
               Built for laughs, not harassment
             </h2>
             <p className="text-sm text-[#706B7D] dark:text-[#9E97B3] mt-3 leading-relaxed">
               Anonymous messaging should bring laughter and real connection, not harassment.
-              Every student controls their own shield:
+              Every member controls their own shield:
             </p>
 
             <div className="mt-6 space-y-3.5">
@@ -325,11 +328,11 @@ export const HomeLandingView: React.FC = () => {
                 },
                 {
                   title: 'One-Tap Sender Block & Reports',
-                  desc: 'Silence repeat abusers or escalate a thread directly to campus moderators without exposing anyone.',
+                  desc: 'Silence repeat abusers or escalate a thread directly to moderators without exposing anyone.',
                 },
                 {
                   title: 'Pause Link Anytime',
-                  desc: 'Entering exam week? Toggle your Ask link off in one tap and jump back in whenever you are ready.',
+                  desc: 'Need a quiet week? Toggle your Ask link off in one tap and jump back in whenever you are ready.',
                 },
               ].map((item) => (
                 <div key={item.title} className="flex items-start gap-3">
@@ -349,17 +352,17 @@ export const HomeLandingView: React.FC = () => {
             </div>
           </div>
 
-          {/* Campus Illustration Showcase */}
+          {/* Community Illustration Showcase */}
           <div className="relative rounded-3xl overflow-hidden shadow-xl border border-[#EAE6F0] dark:border-[#262036] aspect-[4/3]">
             <img
               src="/src/assets/images/campus_students_group_1791990927948.jpg"
-              alt="Nigerian students laughing together on campus"
+              alt="Friends laughing and connecting together"
               className="w-full h-full object-cover"
               referrerPolicy="no-referrer"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-transparent flex items-end p-6">
               <span className="text-white font-bold text-sm">
-                Built for Nigerian universities &amp; authentic student culture
+                Built for Gen-Z culture &amp; unfiltered anonymous Q&amp;A
               </span>
             </div>
           </div>
@@ -369,7 +372,7 @@ export const HomeLandingView: React.FC = () => {
       {/* Bottom Conversion Banner */}
       <section className="py-16 px-4 sm:px-6 max-w-4xl mx-auto w-full text-center">
         <h2 className="text-2xl sm:text-3xl font-black text-[#191525] dark:text-[#F4F2FA] tracking-tight [text-wrap:balance]">
-          Ready to see what your campus wants to ask you?
+          Ready to see what people want to ask you?
         </h2>
         <p className="text-sm text-[#706B7D] dark:text-[#9E97B3] mt-2 max-w-md mx-auto">
           Claim your anonymous handle and join your first live room in under a minute.

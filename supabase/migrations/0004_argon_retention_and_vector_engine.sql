@@ -7,9 +7,13 @@
 -- 1. Enable pgvector extension for 768-dim Gemini embeddings
 create extension if not exists vector;
 
--- 2. Upgrade social_posts with dense embedding vector & bandit telemetry counters
+-- 2. Upgrade social_posts with dense embedding vector, AI enrichment & bandit telemetry counters
 alter table public.social_posts
   add column if not exists post_embedding vector(768),
+  add column if not exists ai_category text,
+  add column if not exists ai_tags text[] not null default '{}'::text[],
+  add column if not exists ai_quality_multiplier real,
+  add column if not exists ai_safety_risk real,
   add column if not exists impressions_count integer not null default 0,
   add column if not exists clicks_count integer not null default 0,
   add column if not exists dwell_ms_total bigint not null default 0;
@@ -26,6 +30,7 @@ create index if not exists social_posts_embedding_hnsw_idx
   using hnsw (post_embedding vector_cosine_ops);
 
 -- 5. Two-Tower Candidate Fetching RPC
+drop function if exists public.get_personalized_candidates(vector(768), integer);
 create or replace function public.get_personalized_candidates(
   p_user_embedding vector(768),
   p_limit integer default 300
@@ -51,6 +56,9 @@ returns table (
   is_pinned boolean,
   impressions_count integer,
   clicks_count integer,
+  ai_category text,
+  ai_tags text[],
+  ai_quality_multiplier real,
   cosine_similarity float
 ) as $$
 begin
@@ -76,6 +84,9 @@ begin
     sp.is_pinned,
     sp.impressions_count,
     sp.clicks_count,
+    sp.ai_category,
+    sp.ai_tags,
+    sp.ai_quality_multiplier,
     case
       when sp.post_embedding is not null and p_user_embedding is not null
         then (1 - (sp.post_embedding <=> p_user_embedding))::float
@@ -90,9 +101,9 @@ begin
       else 0.5
     end asc,
     sp.created_at desc
-  limit p_limit;
+  limit least(greatest(coalesce(p_limit, 300), 1), 300);
 end;
-$$ language plpgsql stable;
+$$ language plpgsql stable set search_path = public;
 
 -- 6. Bandit Telemetry RPCs (Impressions & Clicks for Thompson Sampling alpha/beta updates)
 create or replace function public.record_post_bandit_telemetry(
@@ -102,14 +113,18 @@ create or replace function public.record_post_bandit_telemetry(
 )
 returns void as $$
 begin
+  if auth.uid() is null or public.is_user_suspended() then
+    return;
+  end if;
+
   update public.social_posts
   set
     impressions_count = impressions_count + 1,
     clicks_count = clicks_count + (case when p_is_click then 1 else 0 end),
-    dwell_ms_total = dwell_ms_total + greatest(0, coalesce(p_dwell_ms, 0))
+    dwell_ms_total = dwell_ms_total + least(600000, greatest(0, coalesce(p_dwell_ms, 0)))
   where id = p_post_id;
 end;
-$$ language plpgsql security definer;
+$$ language plpgsql security definer set search_path = public;
 
 -- 7. Adamic-Adar 2-Hop Triadic Closure Node Recommendation RPC
 create or replace function public.compute_adamic_adar_candidates(
@@ -181,7 +196,7 @@ begin
   order by adamic_adar_score desc
   limit 100;
 end;
-$$ language plpgsql stable;
+$$ language plpgsql stable set search_path = public;
 
 -- 8. Lookalike Clusters Table for Cold-Start Onboarding Recovery
 create table if not exists public.lookalike_clusters (
@@ -194,3 +209,16 @@ create table if not exists public.lookalike_clusters (
   icebreaker_prompts text[] not null default '{}'::text[],
   created_at timestamp with time zone default now()
 );
+
+alter table public.lookalike_clusters enable row level security;
+
+drop policy if exists "Anyone can read lookalike clusters" on public.lookalike_clusters;
+create policy "Anyone can read lookalike clusters"
+  on public.lookalike_clusters for select
+  using (true);
+
+drop policy if exists "Admins manage lookalike clusters" on public.lookalike_clusters;
+create policy "Admins manage lookalike clusters"
+  on public.lookalike_clusters for all
+  using (public.is_admin())
+  with check (public.is_admin());

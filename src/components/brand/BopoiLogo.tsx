@@ -99,7 +99,7 @@ export const BopoiLogo: React.FC<BopoiLogoProps> = ({
         </div>
         {showTagline && (
           <span className="text-xs font-semibold text-white/90 tracking-wide mt-0.5">
-            Your Campus, All in One Place
+            Real Talk, Zero Filter
           </span>
         )}
       </div>
@@ -116,7 +116,7 @@ export const BopoiLogo: React.FC<BopoiLogoProps> = ({
         </span>
         {showTagline && (
           <span className="text-[10px] text-[#706B7D] font-semibold leading-none mt-1">
-            Your Campus
+            Real Talk, Zero Filter
           </span>
         )}
       </div>

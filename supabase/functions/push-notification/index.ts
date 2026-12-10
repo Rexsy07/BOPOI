@@ -30,18 +30,64 @@ interface NotificationWebhookPayload {
   };
 }
 
+async function sha256Hex(value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function constantTimeEqual(a: string, b: string): Promise<boolean> {
+  if (!a || !b) return false;
+  const [ha, hb] = await Promise.all([sha256Hex(a), sha256Hex(b)]);
+  let diff = 0;
+  for (let i = 0; i < ha.length; i++) {
+    diff |= ha.charCodeAt(i) ^ hb.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
 
+  if (req.method !== 'POST') {
+    return new Response(JSON.stringify({ ok: false, error: 'Method not allowed' }), {
+      status: 405,
+      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    });
+  }
+
   try {
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
     const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+    const webhookSecret = Deno.env.get('BOPOI_WEBHOOK_SECRET') || '';
+
+    const authHeader = req.headers.get('authorization') || '';
+    const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    const headerSecret = (req.headers.get('x-webhook-secret') || '').trim();
+
+    const [matchesServiceKey, matchesBearerWebhook, matchesHeaderWebhook] = await Promise.all([
+      constantTimeEqual(bearerToken, supabaseServiceKey),
+      webhookSecret ? constantTimeEqual(bearerToken, webhookSecret) : Promise.resolve(false),
+      webhookSecret ? constantTimeEqual(headerSecret, webhookSecret) : Promise.resolve(false),
+    ]);
+
+    if (!matchesServiceKey && !matchesBearerWebhook && !matchesHeaderWebhook) {
+      return new Response(JSON.stringify({ ok: false, error: 'Unauthorized' }), {
+        status: 401,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
     const payload = (await req.json()) as NotificationWebhookPayload;
-    const notification = payload.record;
+    const notification = payload?.record;
 
     if (!notification || !notification.recipient_user_id) {
       return new Response(JSON.stringify({ ok: false, reason: 'Missing notification record' }), {
@@ -82,9 +128,9 @@ Deno.serve(async (req: Request) => {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       }
     );
-  } catch (err) {
+  } catch {
     return new Response(
-      JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Unknown error' }),
+      JSON.stringify({ ok: false, error: 'Push notification dispatch failed' }),
       {
         status: 500,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },

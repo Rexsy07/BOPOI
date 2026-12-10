@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
 import { BopoiLogo } from '../brand/BopoiLogo.tsx';
 import { useBopoi } from '../../context/BopoiContext.tsx';
@@ -24,7 +24,7 @@ const PROMPT_SUGGESTIONS = [
   "There's something you've been wanting to ask...",
   'Send me an anonymous confession or honest opinion',
   'Tell me something you would never say to my face',
-  'Drop a hot take about campus life right now',
+  'Drop an unfiltered hot take right now',
 ];
 
 export const OnboardingView: React.FC = () => {
@@ -45,25 +45,36 @@ export const OnboardingView: React.FC = () => {
     user.customPrompt || PROMPT_SUGGESTIONS[0]
   );
   const [demoPostAnon, setDemoPostAnon] = useState(true);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    confetti({
-      particleCount: 45,
-      spread: 60,
-      origin: { y: 0.55 },
-      colors: ['#5420F5', '#FFC928', '#F52D85', '#3510B9'],
-    });
+    try {
+      confetti({
+        particleCount: 45,
+        spread: 60,
+        origin: { y: 0.55 },
+        colors: ['#5420F5', '#FFC928', '#F52D85', '#3510B9'],
+      });
+    } catch {
+      // Ignore WebGL/Canvas restriction errors in restricted browsers
+    }
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
   }, []);
 
   const displayUsername =
-    user.username && user.username !== 'student' ? user.username : 'student';
+    user.username && user.username !== 'student' ? user.username : 'you';
 
   const joinedCount = rooms.filter((r) => r.isJoined).length;
 
   const handleCopy = async () => {
     await copyUserLink();
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
   };
 
   const handleNativeShare = async () => {
@@ -267,13 +278,13 @@ export const OnboardingView: React.FC = () => {
               }}
               className="w-full min-h-[48px] py-3.5 px-4 bg-[#5420F5] hover:bg-[#4314E2] text-white font-extrabold text-sm rounded-2xl shadow-lg shadow-[#5420F5]/20 active:scale-[0.98] transition-all cursor-pointer flex items-center justify-center gap-2"
             >
-              <span>Next: Join Live Campus Rooms</span>
+              <span>Next: Join Live Topic Rooms</span>
               <ChevronRight className="w-4 h-4" />
             </button>
           </div>
         )}
 
-        {/* STEP 2: CAMPUS CHAT ROOMS */}
+        {/* STEP 2: LIVE TOPIC ROOMS */}
         {step === 1 && (
           <div className="space-y-5 animate-in fade-in duration-150">
             <div className="text-center space-y-1.5">
@@ -281,10 +292,10 @@ export const OnboardingView: React.FC = () => {
                 <CreateRoomIcon size={26} />
               </div>
               <h1 className="text-2xl font-black text-[#191525] dark:text-[#F4F2FA] tracking-tight">
-                Live Campus Chat Rooms
+                Live Topic Chat Rooms
               </h1>
               <p className="text-xs sm:text-sm text-[#706B7D] dark:text-[#9E97B3]">
-                Pick rooms for your hostel, faculty, or late-night gist. Joined rooms appear in your Home Stories strip.
+                Pick rooms for late-night banter, confessions, dating, or pop culture. Joined rooms appear in your Home Stories strip.
               </p>
             </div>
 
@@ -297,7 +308,7 @@ export const OnboardingView: React.FC = () => {
                   <span className="text-[11px] font-semibold text-[#FFC928]">· Room Mask</span>
                 </div>
                 <p className="text-[11px] text-white/75 mt-0.5 leading-snug">
-                  Each room assigns you a persistent mask so classmates can @reply without seeing your @username.
+                  Each room assigns you a persistent mask so people can @reply without seeing your @username.
                 </p>
               </div>
             </div>
@@ -322,7 +333,7 @@ export const OnboardingView: React.FC = () => {
                         #{room.name}
                       </p>
                       <p className="text-[11px] text-[#706B7D] dark:text-[#9E97B3] truncate tabular-nums">
-                        {room.membersCount} students · {room.category}
+                        {room.membersCount} members · {room.category}
                       </p>
                     </div>
                   </div>
@@ -367,7 +378,7 @@ export const OnboardingView: React.FC = () => {
           </div>
         )}
 
-        {/* STEP 3: CAMPUS FEED & LAUNCH */}
+        {/* STEP 3: SOCIAL FEED & LAUNCH */}
         {step === 2 && (
           <div className="space-y-5 animate-in fade-in duration-150">
             <div className="text-center space-y-1.5">
@@ -375,7 +386,7 @@ export const OnboardingView: React.FC = () => {
                 Post Publicly or Anonymously
               </h1>
               <p className="text-xs sm:text-sm text-[#706B7D] dark:text-[#9E97B3]">
-                Switch between your campus profile and Anonymous Mode whenever you create a post, poll, confession, or discussion.
+                Switch between your public profile and Anonymous Mode whenever you create a post, poll, confession, or discussion.
               </p>
             </div>
 
@@ -398,7 +409,7 @@ export const OnboardingView: React.FC = () => {
                   )}
                   <div className="text-left min-w-0">
                     <p className="text-xs font-black text-[#191525] dark:text-[#F4F2FA] truncate">
-                      {demoPostAnon ? 'Anonymous Student' : user.displayName || `@${displayUsername}`}
+                      {demoPostAnon ? 'Anonymous' : user.displayName || `@${displayUsername}`}
                     </p>
                     <p className="text-[11px] text-[#706B7D] dark:text-[#9E97B3] truncate">
                       {demoPostAnon ? 'Your username is hidden' : `Posting as @${displayUsername}`}
@@ -454,7 +465,7 @@ export const OnboardingView: React.FC = () => {
                 <div className="p-2.5 rounded-xl bg-white dark:bg-[#0E0C14] border border-[#EAE6F0] dark:border-[#262036] flex items-center gap-2">
                   <CreatePostIcon size={18} />
                   <span className="text-xs font-bold text-[#191525] dark:text-[#F4F2FA]">
-                    Student Posts
+                    Social Posts
                   </span>
                 </div>
               </div>
@@ -467,7 +478,7 @@ export const OnboardingView: React.FC = () => {
                 onClick={() => handleFinish(defaultLoginView)}
                 className="w-full min-h-[48px] py-3.5 px-4 bg-[#5420F5] hover:bg-[#4314E2] text-white font-extrabold text-sm rounded-2xl active:scale-[0.98] transition-all cursor-pointer flex items-center justify-center gap-2"
               >
-                <span>Enter Campus</span>
+                <span>Enter Bopoi</span>
               </button>
 
               <div className="grid grid-cols-2 gap-2.5">

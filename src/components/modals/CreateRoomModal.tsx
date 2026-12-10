@@ -19,28 +19,26 @@ import { HashtagPicker } from '../ui/HashtagPicker.tsx';
 import { computeTrendingHashtags } from '../../utils/hashtags.ts';
 
 const CATEGORY_OPTIONS = [
-  'Campus Life & Academics',
-  'Study & Exam Survival',
-  'Hostel & Dorm (Food)',
-  'Coffee & Chill',
-  'Gaming & Entertainment',
-  'Music & Podcasts',
-  'Tech & Coding',
-  'Campus Sports',
-  'Midnight Chat / Late Night',
-  'Ideas & Life Hacks',
-  'Dating & Romance',
-  'Launch & Trending',
+  'Banter & Hot Takes',
+  'Confessions',
+  'Dating & Relationships',
+  'Lifestyle',
+  'Pop Culture & Music',
+  'Tech & Gaming',
+  'Money & Hustle',
+  'Fashion & Style',
+  'Anonymous Q&A',
+  'Polls & Debates',
 ];
 
 const RANDOM_CREATOR_ALIASES = [
   'Anonymous Founder',
   'Night Owl',
-  'Secret Scholar',
-  'Ghost Student',
-  'Campus Rebel',
-  'Phantom Chatter',
-  'Mystic Senior',
+  'Plot Twist',
+  'Shadow Lurker',
+  'Main Character',
+  'Midnight Chatter',
+  'Vibe Curator',
 ];
 
 export const CreateRoomModal: React.FC = () => {
@@ -55,7 +53,7 @@ export const CreateRoomModal: React.FC = () => {
 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [category, setCategory] = useState<string>('Campus Life & Academics');
+  const [category, setCategory] = useState<string>('Banter & Hot Takes');
   const [iconEmoji, setIconEmoji] = useState('');
   const [iconBg, setIconBg] = useState(
     'badge:v1|solid|#191525|squircle|none|#191525'
@@ -179,7 +177,7 @@ export const CreateRoomModal: React.FC = () => {
                 Create Anonymous Room
               </h2>
               <p className="text-xs text-[#706B7D] dark:text-[#9E97B3] truncate">
-                Anyone on campus can join and chat anonymously
+                Anyone can join and chat anonymously
               </p>
             </div>
           </div>
@@ -225,7 +223,7 @@ export const CreateRoomModal: React.FC = () => {
             <textarea
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="What can people talk about in this room? (e.g. Share your honest thoughts safely and respect fellow students.)"
+              placeholder="What can people talk about in this room? (e.g. Share your honest thoughts safely and respect everyone.)"
               rows={2}
               maxLength={150}
               required
@@ -274,7 +272,7 @@ export const CreateRoomModal: React.FC = () => {
             trendingTags={trendingTags}
             maxTags={4}
             label="Room Hashtags (Optional)"
-            placeholder="Add room tag (e.g. NightClass)"
+            placeholder="Add room tag (e.g. LateNight)"
           />
 
           {/* Room Icon Studio Picker (Compulsory Gallery Photo Upload) */}
@@ -327,7 +325,7 @@ export const CreateRoomModal: React.FC = () => {
               type="text"
               value={starterMessage}
               onChange={(e) => setStarterMessage(e.target.value)}
-              placeholder="e.g. Welcome everyone! Drop your hottest campus takes"
+              placeholder="e.g. Welcome everyone! Drop your hottest takes"
               maxLength={120}
               className="w-full px-3.5 py-2.5 bg-[#FAF9FC] dark:bg-[#171322] border border-[#EAE6F0] dark:border-[#262036] rounded-2xl text-base sm:text-xs text-[#191525] dark:text-[#F4F2FA] placeholder:text-[#706B7D] dark:placeholder:text-[#7D7594] focus:outline-none focus:border-[#5420F5]"
             />

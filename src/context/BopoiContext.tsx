@@ -95,13 +95,54 @@ import {
   removeLocalRoomMessageBackup,
   inferCanonicalPostCategory,
   fetchUserModerationReports,
+  getSupabaseAuthHeaders,
+  getCoalescedSession,
+  clearCachedSupabaseSession,
+  hasStoredSupabaseAuthToken,
+  isApiRouteUnavailable,
+  markApiRouteUnavailable,
 } from '../lib/supabase.ts';
+import {
+  stripSensitiveUserOverrideFields,
+  sanitizeUserForLocalStorage,
+} from '../utils/urlSanitizer.ts';
 import {
   serializeReportCaseEnvelope,
   getUnreadReportCountForReporter,
   mergeModerationReports,
 } from '../lib/reportChat.ts';
 import { initRealtimeSubscriptions } from '../services/realtime.ts';
+import {
+  safeReadJson,
+  safeReadJsonArray,
+  safeReadJsonObject,
+  safeReadString,
+  safeRemoveItem,
+  safeWriteJson,
+  safeWriteString,
+} from '../utils/safeStorage.ts';
+
+function withAuthTimeout<T>(
+  promise: PromiseLike<T>,
+  ms: number,
+  timeoutMessage: string
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(timeoutMessage));
+    }, ms);
+    Promise.resolve(promise).then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
 
 export type LegalDocumentType = 'terms' | 'privacy' | 'guidelines' | null;
 
@@ -123,14 +164,45 @@ export interface ReportModalTarget {
 const bopoiQueryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 2000,
-      refetchInterval: 4000,
+      staleTime: 30000,
+      refetchInterval: 60000,
       refetchIntervalInBackground: false,
-      refetchOnWindowFocus: true,
+      refetchOnWindowFocus: false,
       retry: 1,
     },
   },
 });
+
+const VALID_ACTIVE_VIEWS: ReadonlySet<ActiveAppView> = new Set<ActiveAppView>([
+  'splash',
+  'onboarding',
+  'landing',
+  'register',
+  'link-ready',
+  'home',
+  'discover',
+  'confessions',
+  'polls',
+  'poll-detail',
+  'discussions',
+  'rooms',
+  'room-detail',
+  'post-detail',
+  'inbox',
+  'message-detail',
+  'answer-studio',
+  'profile',
+  'saved',
+  'public-profile',
+  'public-ask',
+  'message-sent',
+  'admin',
+]);
+
+const sanitizeActiveView = (view: unknown, fallback: ActiveAppView = 'home'): ActiveAppView =>
+  typeof view === 'string' && VALID_ACTIVE_VIEWS.has(view as ActiveAppView)
+    ? (view as ActiveAppView)
+    : fallback;
 
 // Fast O(N) structural equality helpers to avoid expensive JSON.stringify on large state trees
 function arePostsEqualFast(a: SocialPost[], b: SocialPost[]): boolean {
@@ -394,6 +466,7 @@ interface BopoiContextType {
   ) => Promise<{
     success: boolean;
     error?: string;
+    requiresEmailConfirmation?: boolean;
     user?: UserProfile;
     commit?: () => void;
   }>;
@@ -726,66 +799,50 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // Registered accounts directory (loaded from Supabase profiles or real local signups)
-  const [accounts, setAccounts] = useState<UserProfile[]>(() => {
-    try {
-      const saved = localStorage.getItem('bopoi_accounts');
-      if (saved) {
-        const parsed: UserProfile[] = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {
-      // ignore
-    }
-    return [];
-  });
+  const [accounts, setAccounts] = useState<UserProfile[]>(() =>
+    safeReadJsonArray<UserProfile>('bopoi_accounts', [])
+  );
 
   const [user, setUser] = useState<UserProfile>(() => {
-    try {
-      const saved = localStorage.getItem('bopoi_user');
-      if (saved) {
-        const rawUser: UserProfile = JSON.parse(saved);
-        if (rawUser && rawUser.username && rawUser.username !== 'student' && rawUser.id) {
-          // Never trust client-side localStorage for admin elevation when Supabase is active;
-          // admin status is strictly hydrated from the verified Supabase database session.
-          const baseUser: UserProfile = isSupabaseConfigured
-            ? {
-                ...rawUser,
-                isAdmin: false,
-                role: rawUser.role === 'admin' ? 'student' : rawUser.role,
-              }
-            : rawUser;
-          const syncedChar = getCharacterFromBackendStore(baseUser.username);
-          if (syncedChar && syncedChar.avatarUrl) {
-            return { ...baseUser, avatarUrl: syncedChar.avatarUrl };
+    if (isSupabaseConfigured && !hasStoredSupabaseAuthToken()) {
+      safeRemoveItem('bopoi_user');
+      safeWriteString('bopoi_authenticated', 'false');
+      return DEFAULT_GUEST_USER;
+    }
+    const rawUser = safeReadJson<UserProfile | null>('bopoi_user', null);
+    if (rawUser && typeof rawUser === 'object' && rawUser.username && rawUser.username !== 'student' && rawUser.id) {
+      // Never trust client-side localStorage for admin elevation when Supabase is active;
+      // admin status is strictly hydrated from the verified Supabase database session.
+      const baseUser: UserProfile = isSupabaseConfigured
+        ? {
+            ...rawUser,
+            isAdmin: false,
+            role: rawUser.role === 'admin' ? 'student' : rawUser.role,
           }
-          return baseUser;
-        }
+        : rawUser;
+      const syncedChar = getCharacterFromBackendStore(baseUser.username);
+      if (syncedChar && syncedChar.avatarUrl) {
+        return { ...baseUser, avatarUrl: syncedChar.avatarUrl };
       }
-    } catch {
-      // ignore
+      return baseUser;
     }
     return DEFAULT_GUEST_USER;
   });
 
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    try {
-      const savedAuth = localStorage.getItem('bopoi_authenticated');
-      const savedUser = localStorage.getItem('bopoi_user');
-      if (savedAuth && savedUser) {
-        const parsedAuth = JSON.parse(savedAuth);
-        const parsedUser: UserProfile = JSON.parse(savedUser);
-        return Boolean(
-          parsedAuth &&
-            parsedUser &&
-            parsedUser.username &&
-            parsedUser.username !== 'student' &&
-            parsedUser.id
-        );
-      }
-    } catch {
-      // ignore
+    if (isSupabaseConfigured && !hasStoredSupabaseAuthToken()) {
+      return false;
     }
-    return false;
+    const parsedAuth = safeReadJson<boolean>('bopoi_authenticated', false);
+    const parsedUser = safeReadJson<UserProfile | null>('bopoi_user', null);
+    return Boolean(
+      parsedAuth &&
+        parsedUser &&
+        typeof parsedUser === 'object' &&
+        parsedUser.username &&
+        parsedUser.username !== 'student' &&
+        parsedUser.id
+    );
   });
 
   const STARTUP_NAV_VIEWS: StartupNavView[] = ['home', 'discover', 'inbox', 'profile'];
@@ -797,22 +854,18 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     userId?: string,
     metadataView?: unknown
   ): StartupNavView => {
-    try {
-      if (typeof window !== 'undefined') {
-        const pendingPreLogin = localStorage.getItem('bopoi_default_login_view_pending');
-        if (isValidStartupNavView(pendingPreLogin)) return pendingPreLogin;
+    if (typeof window !== 'undefined') {
+      const pendingPreLogin = safeReadString('bopoi_default_login_view_pending');
+      if (isValidStartupNavView(pendingPreLogin)) return pendingPreLogin;
 
-        if (userId) {
-          const perUser = localStorage.getItem(`bopoi_default_login_view_${userId}`);
-          if (isValidStartupNavView(perUser)) return perUser;
-        }
-        if (isValidStartupNavView(metadataView)) return metadataView;
-
-        const globalSaved = localStorage.getItem('bopoi_default_login_view');
-        if (isValidStartupNavView(globalSaved)) return globalSaved;
+      if (userId) {
+        const perUser = safeReadString(`bopoi_default_login_view_${userId}`);
+        if (isValidStartupNavView(perUser)) return perUser;
       }
-    } catch {
-      // ignore
+      if (isValidStartupNavView(metadataView)) return metadataView;
+
+      const globalSaved = safeReadString('bopoi_default_login_view');
+      if (isValidStartupNavView(globalSaved)) return globalSaved;
     }
     if (isValidStartupNavView(metadataView)) return metadataView;
     return 'home';
@@ -827,16 +880,12 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!isValidStartupNavView(view)) return;
     setDefaultLoginViewState(view);
     const hasLoggedInUser = Boolean(isAuthenticated && user.id && user.username && user.username !== 'student');
-    try {
-      localStorage.setItem('bopoi_default_login_view', view);
-      if (hasLoggedInUser) {
-        localStorage.setItem(`bopoi_default_login_view_${user.id}`, view);
-        localStorage.removeItem('bopoi_default_login_view_pending');
-      } else {
-        localStorage.setItem('bopoi_default_login_view_pending', view);
-      }
-    } catch {
-      // ignore
+    safeWriteString('bopoi_default_login_view', view);
+    if (hasLoggedInUser) {
+      safeWriteString(`bopoi_default_login_view_${user.id}`, view);
+      safeRemoveItem('bopoi_default_login_view_pending');
+    } else {
+      safeWriteString('bopoi_default_login_view_pending', view);
     }
     if (supabase && hasLoggedInUser) {
       supabase.auth
@@ -855,7 +904,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Character Mood / Emote state
   const [characterMood, setCharacterMoodState] = useState<string>(() => {
     try {
-      const savedMood = localStorage.getItem('bopoi_character_mood');
+      const savedMood = safeReadString('bopoi_character_mood');
       if (savedMood && CHARACTER_MOODS.some((m) => m.id === savedMood)) {
         return savedMood;
       }
@@ -866,41 +915,23 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
-  const [allMessages, setMessages] = useState<AnonymousMessage[]>(() => {
-    try {
-      const saved = localStorage.getItem('bopoi_messages');
-      if (saved) {
-        const parsed: AnonymousMessage[] = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {
-      // ignore
-    }
-    return [];
-  });
+  const [allMessages, setMessages] = useState<AnonymousMessage[]>(() =>
+    safeReadJsonArray<AnonymousMessage>('bopoi_messages', [])
+  );
 
-  const [answers, setAnswers] = useState<Record<string, MessageAnswer>>(() => {
-    try {
-      const saved = localStorage.getItem('bopoi_answers');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed && typeof parsed === 'object') return parsed;
-      }
-    } catch {
-      // ignore
-    }
-    return {};
-  });
+  const [answers, setAnswers] = useState<Record<string, MessageAnswer>>(() =>
+    safeReadJsonObject<Record<string, MessageAnswer>>('bopoi_answers', {})
+  );
 
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
 
   const [safetySettings, setSafetySettings] = useState<SafetySettings>(() => {
-    try {
-      const saved = localStorage.getItem('bopoi_safety');
-      return saved ? JSON.parse(saved) : INITIAL_SAFETY;
-    } catch {
-      return INITIAL_SAFETY;
-    }
+    const parsed = safeReadJsonObject<SafetySettings>('bopoi_safety', INITIAL_SAFETY);
+    return {
+      hiddenWords: Array.isArray(parsed.hiddenWords) ? parsed.hiddenWords : INITIAL_SAFETY.hiddenWords,
+      blockedSenders: Array.isArray(parsed.blockedSenders) ? parsed.blockedSenders : [],
+      allowPublicSharing: typeof parsed.allowPublicSharing === 'boolean' ? parsed.allowPublicSharing : true,
+    };
   });
 
   const [activeTab, setActiveTab] = useState<StudentAppTab>('home');
@@ -931,8 +962,10 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             campus: 'University of Lagos',
           };
         }
-        const savedAsk = localStorage.getItem('bopoi_asking_recipient');
-        if (savedAsk) return JSON.parse(savedAsk);
+        const savedAsk = safeReadJson<UserProfile | CreatorProfile | null>('bopoi_asking_recipient', null);
+        if (savedAsk && typeof savedAsk === 'object' && 'username' in savedAsk) {
+          return savedAsk;
+        }
       }
     } catch {
       // ignore
@@ -964,8 +997,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           targetId = hash.replace(/^post[-=]/, '');
         }
         if (targetId) {
-          const savedPosts = localStorage.getItem('bopoi_social_posts');
-          const pool: SocialPost[] = savedPosts ? JSON.parse(savedPosts) : [];
+          const pool = safeReadJsonArray<SocialPost>('bopoi_social_posts', []);
           const found = pool.find((p) => p.id === targetId);
           return found?.type === 'poll' ? 'poll-detail' : 'post-detail';
         }
@@ -981,13 +1013,13 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (targetRoomId) {
           return 'room-detail';
         }
-        if (hash) return hash as ActiveAppView;
+        if (hash) return sanitizeActiveView(hash, getSavedStartupNavView());
         const viewParam = params.get('view') || params.get('page');
-        if (viewParam) return viewParam as ActiveAppView;
+        if (viewParam) return sanitizeActiveView(viewParam, getSavedStartupNavView());
 
-        const savedView = localStorage.getItem('bopoi_active_view');
+        const savedView = safeReadString('bopoi_active_view');
         if (savedView) {
-          return savedView as ActiveAppView;
+          return sanitizeActiveView(savedView, getSavedStartupNavView());
         }
       }
     } catch {
@@ -995,23 +1027,17 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     return getSavedStartupNavView();
   });
+  const activeViewRef = useRef<ActiveAppView>(activeView);
+  activeViewRef.current = activeView;
 
   const [selectedMessage, setSelectedMessage] = useState<AnonymousMessage | null>(() => {
-    try {
-      const saved = localStorage.getItem('bopoi_selected_message');
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
+    const parsed = safeReadJson<AnonymousMessage | null>('bopoi_selected_message', null);
+    return parsed && typeof parsed === 'object' && 'id' in parsed ? parsed : null;
   });
 
   const [selectedAnswer, setSelectedAnswer] = useState<MessageAnswer | null>(() => {
-    try {
-      const saved = localStorage.getItem('bopoi_selected_answer');
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
+    const parsed = safeReadJson<MessageAnswer | null>('bopoi_selected_answer', null);
+    return parsed && typeof parsed === 'object' && 'id' in parsed ? parsed : null;
   });
 
   const [inboxFilter, setInboxFilter] = useState<InboxFilter>('all');
@@ -1022,14 +1048,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [lastSentMessageId, setLastSentMessageId] = useState<string | null>(null);
   const [feedTab, setFeedTab] = useState<'for-you' | 'following' | 'latest' | 'trending'>('for-you');
 
-  const [socialPosts, setSocialPosts] = useState<SocialPost[]>(() => {
-    try {
-      const saved = localStorage.getItem('bopoi_social_posts');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [socialPosts, setSocialPosts] = useState<SocialPost[]>(() =>
+    safeReadJsonArray<SocialPost>('bopoi_social_posts', [])
+  );
 
   const socialPostsRef = useRef<SocialPost[]>(socialPosts);
   useEffect(() => {
@@ -1052,12 +1073,11 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           targetId = hash.replace(/^post[-=]/, '');
         }
         if (targetId) {
-          const savedPosts = localStorage.getItem('bopoi_social_posts');
-          const pool: SocialPost[] = savedPosts ? JSON.parse(savedPosts) : [];
+          const pool = safeReadJsonArray<SocialPost>('bopoi_social_posts', []);
           return pool.find((p) => p.id === targetId) || null;
         }
-        const savedPost = localStorage.getItem('bopoi_selected_post');
-        if (savedPost) return JSON.parse(savedPost);
+        const savedPost = safeReadJson<SocialPost | null>('bopoi_selected_post', null);
+        if (savedPost && typeof savedPost === 'object' && 'id' in savedPost) return savedPost;
       }
     } catch {
       // ignore
@@ -1083,7 +1103,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           targetRoomId = hash.replace(/^room[-=]/, '');
         }
         if (targetRoomId) return targetRoomId;
-        const saved = localStorage.getItem('bopoi_selected_room');
+        const saved = safeReadString('bopoi_selected_room');
         if (saved && saved !== 'detail') return saved;
       }
     } catch {
@@ -1094,47 +1114,27 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [selectedPublicUser, setSelectedPublicUser] = useState<CreatorProfile | UserProfile | null>(
     () => {
-      try {
-        const saved = localStorage.getItem('bopoi_selected_public_user');
-        return saved ? JSON.parse(saved) : null;
-      } catch {
-        return null;
-      }
+      const parsed = safeReadJson<CreatorProfile | UserProfile | null>(
+        'bopoi_selected_public_user',
+        null
+      );
+      return parsed && typeof parsed === 'object' && 'username' in parsed ? parsed : null;
     }
   );
 
-  const [rooms, setRooms] = useState<CommunityRoom[]>(() => {
-    try {
-      const saved = localStorage.getItem('bopoi_rooms');
-      if (saved) {
-        const parsed: CommunityRoom[] = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {
-      // ignore
-    }
-    return [];
-  });
+  const [rooms, setRooms] = useState<CommunityRoom[]>(() =>
+    safeReadJsonArray<CommunityRoom>('bopoi_rooms', [])
+  );
   const roomsRef = useRef<CommunityRoom[]>(rooms);
   roomsRef.current = rooms;
 
-  const [creators, setCreators] = useState<CreatorProfile[]>(() => {
-    try {
-      const saved = localStorage.getItem('bopoi_creators');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [creators, setCreators] = useState<CreatorProfile[]>(() =>
+    safeReadJsonArray<CreatorProfile>('bopoi_creators', [])
+  );
 
-  const [sentMessageIds, setSentMessageIds] = useState<string[]>(() => {
-    try {
-      const saved = localStorage.getItem('bopoi_sent_message_ids');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [sentMessageIds, setSentMessageIds] = useState<string[]>(() =>
+    safeReadJsonArray<string>('bopoi_sent_message_ids', [])
+  );
   const userRef = useRef<UserProfile>(user);
   userRef.current = user;
   const sentMessageIdsRef = useRef<string[]>(sentMessageIds);
@@ -1142,21 +1142,12 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const allMessagesRef = useRef<AnonymousMessage[]>(allMessages);
   allMessagesRef.current = allMessages;
 
-  const [readConvoMap, setReadConvoMap] = useState<Record<string, number | boolean>>(() => {
-    try {
-      const saved = localStorage.getItem('bopoi_read_convo_comments');
-      return saved ? JSON.parse(saved) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [readConvoMap, setReadConvoMap] = useState<Record<string, number | boolean>>(() =>
+    safeReadJsonObject<Record<string, number | boolean>>('bopoi_read_convo_comments', {})
+  );
 
   useEffect(() => {
-    try {
-      localStorage.setItem('bopoi_read_convo_comments', JSON.stringify(readConvoMap));
-    } catch {
-      // ignore
-    }
+    safeWriteJson('bopoi_read_convo_comments', readConvoMap);
   }, [readConvoMap]);
 
   // ============================================================================
@@ -1172,11 +1163,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const isAdminUnlockedRef = useRef<boolean>(isAdminUnlocked);
   useEffect(() => {
     isAdminUnlockedRef.current = isAdminUnlocked;
-    try {
-      localStorage.removeItem('bopoi_admin_unlocked');
-    } catch {
-      // ignore
-    }
+    safeRemoveItem('bopoi_admin_unlocked');
   }, [isAdminUnlocked]);
 
   // Keep 'admin' view/path strictly closed unless logged into an admin account
@@ -1185,7 +1172,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setActiveViewState('home');
       try {
         if (typeof window !== 'undefined') {
-          localStorage.setItem('bopoi_active_view', 'home');
+          safeWriteString('bopoi_active_view', 'home');
           if (window.location.hash.replace(/^#\/?/, '').trim() === 'admin') {
             window.history.replaceState({ view: 'home' }, '', `${window.location.pathname}#home`);
           }
@@ -1196,85 +1183,45 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [activeView, isAdminUnlocked]);
 
-  const [moderationReports, setModerationReports] = useState<ModerationReport[]>(() => {
-    try {
-      const saved = localStorage.getItem('bopoi_moderation_reports');
-      if (saved) return JSON.parse(saved);
-    } catch {
-      // ignore
-    }
-    return [];
-  });
+  const [moderationReports, setModerationReports] = useState<ModerationReport[]>(() =>
+    safeReadJsonArray<ModerationReport>('bopoi_moderation_reports', [])
+  );
 
-  const [campusAnnouncements, setCampusAnnouncements] = useState<CampusAnnouncement[]>(() => {
-    try {
-      const saved = localStorage.getItem('bopoi_campus_announcements');
-      if (saved) return JSON.parse(saved);
-    } catch {
-      // ignore
-    }
-    return [];
-  });
+  const [campusAnnouncements, setCampusAnnouncements] = useState<CampusAnnouncement[]>(() =>
+    safeReadJsonArray<CampusAnnouncement>('bopoi_campus_announcements', [])
+  );
 
-  const [adminAuditLogs, setAdminAuditLogs] = useState<AdminAuditLog[]>(() => {
-    try {
-      const saved = localStorage.getItem('bopoi_admin_audit_logs');
-      if (saved) return JSON.parse(saved);
-    } catch {
-      // ignore
-    }
-    return [];
-  });
+  const [adminAuditLogs, setAdminAuditLogs] = useState<AdminAuditLog[]>(() =>
+    safeReadJsonArray<AdminAuditLog>('bopoi_admin_audit_logs', [])
+  );
 
-  const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(() => {
-    try {
-      const saved = localStorage.getItem('bopoi_platform_settings');
-      if (saved) return JSON.parse(saved);
-    } catch {
-      // ignore
-    }
-    return {
+  const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(() =>
+    safeReadJsonObject<PlatformSettings>('bopoi_platform_settings', {
       globalBlockedWords: ['scam', 'phishing', 'doxx'],
       allowAnonymousConfessions: true,
       allowNewRooms: true,
       maintenanceMode: false,
       updatedAt: 'Just now',
-    };
-  });
+    })
+  );
 
   const [adminExtraMessages, setAdminExtraMessages] = useState<AnonymousMessage[]>([]);
   const [followEdges, setFollowEdges] = useState<FollowEdge[]>(() => getLocalFollowEdges());
 
   useEffect(() => {
-    try {
-      localStorage.setItem('bopoi_moderation_reports', JSON.stringify(moderationReports));
-    } catch {
-      // ignore
-    }
+    safeWriteJson('bopoi_moderation_reports', moderationReports, { trimArrayMax: 100 });
   }, [moderationReports]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('bopoi_campus_announcements', JSON.stringify(campusAnnouncements));
-    } catch {
-      // ignore
-    }
+    safeWriteJson('bopoi_campus_announcements', campusAnnouncements, { trimArrayMax: 50 });
   }, [campusAnnouncements]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('bopoi_admin_audit_logs', JSON.stringify(adminAuditLogs));
-    } catch {
-      // ignore
-    }
+    safeWriteJson('bopoi_admin_audit_logs', adminAuditLogs, { trimArrayMax: 100 });
   }, [adminAuditLogs]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('bopoi_platform_settings', JSON.stringify(platformSettings));
-    } catch {
-      // ignore
-    }
+    safeWriteJson('bopoi_platform_settings', platformSettings);
   }, [platformSettings]);
 
   const broadcastReportSync = () => {
@@ -1290,28 +1237,40 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const syncAdminTablesFromSupabase = async () => {
+    const currentUser = userRef.current;
+    const isAdminNow = isAdminUnlockedRef.current;
+    const includeAdminTables = isAdminNow && activeViewRef.current === 'admin';
+
     const [data, myReports] = await Promise.all([
       isSupabaseConfigured
-        ? fetchSupabaseAdminData(isAdminUnlockedRef.current)
+        ? fetchSupabaseAdminData(isAdminNow, { includeAdminTables })
         : Promise.resolve(null),
-      !isAdminUnlockedRef.current && (user.id || (user.username && user.username !== 'student'))
-        ? fetchUserModerationReports(user.id || undefined, user.username || undefined)
+      !isAdminNow && (currentUser.id || (currentUser.username && currentUser.username !== 'student'))
+        ? fetchUserModerationReports(currentUser.id || undefined, currentUser.username || undefined)
         : Promise.resolve([]),
     ]);
 
     if (data) {
-      if (isAdminUnlockedRef.current && data.reports.length > 0) {
+      if (isAdminNow && data.reports.length > 0) {
         setModerationReports((prev) => mergeModerationReports(data.reports, prev));
       }
       if (data.announcements.length > 0) setCampusAnnouncements(data.announcements);
-      if (isAdminUnlockedRef.current && data.auditLogs.length > 0) setAdminAuditLogs(data.auditLogs);
+      if (isAdminNow && data.auditLogs.length > 0) setAdminAuditLogs(data.auditLogs);
       if (data.platformSettings) setPlatformSettings(data.platformSettings);
-      if (isAdminUnlockedRef.current && data.allAnonMessages.length > 0) {
+      if (isAdminNow && data.allAnonMessages.length > 0) {
         setAdminExtraMessages(data.allAnonMessages);
       }
-    } else if (isAdminUnlockedRef.current && typeof fetch !== 'undefined') {
+    } else if (
+      includeAdminTables &&
+      typeof fetch !== 'undefined' &&
+      !isApiRouteUnavailable('/api/reports')
+    ) {
       try {
-        const resp = await fetch('/api/reports?isAdmin=true');
+        const authHeaders = await getSupabaseAuthHeaders();
+        const resp = await fetch('/api/reports?isAdmin=true', {
+          headers: authHeaders,
+        });
+        markApiRouteUnavailable('/api/reports', resp.status);
         if (resp.ok) {
           const json = await resp.json();
           if (Array.isArray(json?.reports) && json.reports.length > 0) {
@@ -1329,25 +1288,14 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   useEffect(() => {
-    syncAdminTablesFromSupabase();
-  }, [user.id, user.username, isAdminUnlocked]);
-
-  useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return;
     let ch: BroadcastChannel | null = null;
     try {
       ch = new BroadcastChannel('bopoi_reports_sync');
       ch.onmessage = () => {
-        try {
-          const saved = localStorage.getItem('bopoi_moderation_reports');
-          if (saved) {
-            const parsed = JSON.parse(saved);
-            if (Array.isArray(parsed)) {
-              setModerationReports((prev) => mergeModerationReports(parsed, prev));
-            }
-          }
-        } catch {
-          // ignore
+        const parsed = safeReadJsonArray<ModerationReport>('bopoi_moderation_reports', []);
+        if (parsed.length > 0) {
+          setModerationReports((prev) => mergeModerationReports(parsed, prev));
         }
         syncAdminTablesFromSupabase();
       };
@@ -1360,6 +1308,18 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [user.id, user.username]);
 
   const pendingAuthTransitionRef = useRef(false);
+  const pendingAuthTransitionSinceRef = useRef(0);
+  const lastRealtimeTokenRef = useRef<string | null>(null);
+
+  const isAuthTransitionLocked = () => {
+    if (!pendingAuthTransitionRef.current) return false;
+    if (Date.now() - pendingAuthTransitionSinceRef.current > 4000) {
+      pendingAuthTransitionRef.current = false;
+      pendingAuthTransitionSinceRef.current = 0;
+      return false;
+    }
+    return true;
+  };
 
   // ============================================================================
   // SUPABASE AUTH SESSION & REAL-TIME DATABASE SYNCHRONIZATION
@@ -1367,188 +1327,245 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     const sb = supabase;
     if (!sb) return;
+    let unmounted = false;
 
-    const loadSessionAndProfile = async () => {
-      const {
-        data: { session },
-      } = await sb.auth.getSession();
+    const clearAuthState = () => {
+      clearCachedSupabaseSession();
+      safeRemoveItem('bopoi_user');
+      safeRemoveItem('bopoi_notifications');
+      safeWriteString('bopoi_authenticated', 'false');
+      queryClient.cancelQueries({ queryKey: ['bopoi'] });
+      queryClient.removeQueries({ queryKey: ['bopoi'] });
+      setUser(DEFAULT_GUEST_USER);
+      setIsAuthenticated(false);
+      setNotifications([]);
+    };
 
-      if (session?.access_token) {
-        try {
-          sb.realtime.setAuth(session.access_token);
-        } catch {
-          // ignore
-        }
-      }
+    const loadSessionAndProfile = async (explicitSession?: any) => {
+      try {
+        const session =
+          explicitSession !== undefined
+            ? explicitSession
+            : (await withAuthTimeout(sb.auth.getSession(), 10000, 'Session check timed out')).data
+                ?.session ?? null;
 
-      if (session?.user) {
-        const authUser = session.user;
-        const { data: profileRow } = await sb
-          .from('profiles')
-          .select('*')
-          .eq('id', authUser.id)
-          .maybeSingle();
+        if (unmounted) return;
 
-        if (profileRow) {
-          const overrides = getAdminUserOverrides();
-          const ov =
-            overrides[profileRow.id] ||
-            (profileRow.username ? overrides[String(profileRow.username).toLowerCase()] : undefined) ||
-            {};
-          const loadedUser: UserProfile = {
-            id: profileRow.id,
-            username: profileRow.username,
-            displayName: profileRow.display_name,
-            email: profileRow.email || authUser.email || '',
-            avatarUrl: profileRow.avatar_url,
-            bio: profileRow.bio || '',
-            linkActive: profileRow.link_active ?? true,
-            followersCount: profileRow.followers_count ?? 0,
-            followingCount: profileRow.following_count ?? 0,
-            campus: profileRow.campus || 'University of Lagos',
-            customPrompt:
-              profileRow.custom_prompt || "There's something you've been wanting to ask...",
-            role: profileRow.role || (profileRow.is_admin ? 'admin' : profileRow.is_creator ? 'creator' : 'student'),
-            isAdmin: Boolean(profileRow.is_admin || profileRow.role === 'admin'),
-            isVerified: Boolean(
-              profileRow.is_verified !== undefined && profileRow.is_verified !== null
-                ? profileRow.is_verified
-                : profileRow.is_creator
-            ),
-            isCreator: Boolean(profileRow.is_creator ?? profileRow.is_verified),
-            isSuspended: Boolean(profileRow.is_suspended),
-            suspensionReason: profileRow.suspension_reason || undefined,
-            onboardingCompleted: Boolean(
-              profileRow.onboarding_completed ??
-                authUser.user_metadata?.onboarding_completed ??
-                true
-            ),
-            ...ov,
-          };
-          if (!pendingAuthTransitionRef.current) {
-            setUser(loadedUser);
-            setIsAuthenticated(true);
-            const resolvedDefault = getSavedStartupNavView(
-              loadedUser.id,
-              authUser.user_metadata?.default_login_view
-            );
-            setDefaultLoginViewState(resolvedDefault);
-            try {
-              localStorage.setItem('bopoi_default_login_view', resolvedDefault);
-              localStorage.setItem(`bopoi_default_login_view_${loadedUser.id}`, resolvedDefault);
-              localStorage.removeItem('bopoi_default_login_view_pending');
-            } catch {
-              // ignore
-            }
+        if (session?.access_token && session.access_token !== lastRealtimeTokenRef.current) {
+          lastRealtimeTokenRef.current = session.access_token;
+          try {
+            sb.realtime.setAuth(session.access_token);
+          } catch {
+            // ignore
           }
         }
 
-        const { data: safetyRow } = await sb
-          .from('user_safety_settings')
-          .select('*')
-          .eq('user_id', authUser.id)
-          .maybeSingle();
-
-        if (safetyRow) {
-          setSafetySettings({
-            hiddenWords: Array.isArray(safetyRow.hidden_words) ? safetyRow.hidden_words : [],
-            blockedSenders: Array.isArray(safetyRow.blocked_senders)
-              ? safetyRow.blocked_senders
-              : [],
-            allowPublicSharing: safetyRow.allow_public_sharing ?? true,
-          });
+        if (!session?.user) {
+          lastRealtimeTokenRef.current = null;
+          if (!isAuthTransitionLocked()) {
+            clearAuthState();
+          }
+          return;
         }
+
+        const authUser = session.user;
+        let profileRow: any = null;
+        try {
+          const { data: profileRows } = await withAuthTimeout(
+            sb.from('profiles').select('*').eq('id', authUser.id).limit(1),
+            10000,
+            'Profile lookup timed out'
+          );
+          profileRow = Array.isArray(profileRows) ? profileRows[0] ?? null : null;
+        } catch {
+          profileRow = null;
+        }
+
+        if (unmounted) return;
+
+        const meta = authUser.user_metadata || {};
+        const fallbackUsernameRaw =
+          meta.username ||
+          (authUser.email ? authUser.email.split('@')[0] : '') ||
+          `user_${String(authUser.id).slice(0, 6)}`;
+        const fallbackUsername =
+          String(fallbackUsernameRaw).trim().toLowerCase().replace(/[^a-z0-9_.]/g, '') ||
+          `user_${String(authUser.id).slice(0, 6)}`;
+
+        const resolvedUsername = String(profileRow?.username || fallbackUsername).trim();
+        const overrides = getAdminUserOverrides();
+        const rawOv =
+          overrides[authUser.id] ||
+          (resolvedUsername ? overrides[resolvedUsername.toLowerCase()] : undefined) ||
+          {};
+        const ov = stripSensitiveUserOverrideFields(rawOv);
+
+        const loadedUser: UserProfile = {
+          id: profileRow?.id || authUser.id,
+          username: resolvedUsername,
+          displayName: String(
+            profileRow?.display_name || meta.display_name || resolvedUsername
+          ),
+          email: profileRow?.email || authUser.email || '',
+          avatarUrl:
+            profileRow?.avatar_url ||
+            meta.avatar_url ||
+            DEFAULT_GUEST_USER.avatarUrl,
+          bio: profileRow?.bio || meta.bio || '',
+          linkActive: profileRow?.link_active ?? true,
+          followersCount: profileRow?.followers_count ?? 0,
+          followingCount: profileRow?.following_count ?? 0,
+          campus: profileRow?.campus || meta.campus || 'Chrisland University',
+          customPrompt:
+            profileRow?.custom_prompt || "There's something you've been wanting to ask...",
+          role:
+            profileRow?.role ||
+            (profileRow?.is_admin
+              ? 'admin'
+              : profileRow?.is_creator
+              ? 'creator'
+              : 'student'),
+          isAdmin: Boolean(profileRow?.is_admin || profileRow?.role === 'admin'),
+          isVerified: Boolean(
+            profileRow?.is_verified !== undefined && profileRow?.is_verified !== null
+              ? profileRow.is_verified
+              : profileRow?.is_creator
+          ),
+          isCreator: Boolean(profileRow?.is_creator ?? profileRow?.is_verified),
+          isSuspended: Boolean(profileRow?.is_suspended),
+          suspensionReason: profileRow?.suspension_reason || undefined,
+          onboardingCompleted: Boolean(
+            profileRow?.onboarding_completed ??
+              meta.onboarding_completed ??
+              true
+          ),
+          ...ov,
+        };
+
+        // Heal missing profile row cleanly when authenticated user exists without a profile row yet
+        if (!profileRow) {
+          sb.from('profiles')
+            .upsert(
+              {
+                id: authUser.id,
+                username: loadedUser.username,
+                display_name: loadedUser.displayName,
+                email: loadedUser.email,
+                avatar_url: loadedUser.avatarUrl,
+                bio: loadedUser.bio,
+                campus: loadedUser.campus,
+                custom_prompt: loadedUser.customPrompt,
+                link_active: true,
+                onboarding_completed: loadedUser.onboardingCompleted,
+              },
+              { onConflict: 'id' }
+            )
+            .then(() => {}, () => {});
+        }
+
+        if (!isAuthTransitionLocked()) {
+          if (userRef.current.id && userRef.current.id !== loadedUser.id) {
+            queryClient.cancelQueries({ queryKey: ['bopoi'] });
+            queryClient.removeQueries({ queryKey: ['bopoi'] });
+          }
+          setUser(loadedUser);
+          setIsAuthenticated(true);
+          const resolvedDefault = getSavedStartupNavView(
+            loadedUser.id,
+            meta.default_login_view
+          );
+          setDefaultLoginViewState(resolvedDefault);
+          safeWriteString('bopoi_default_login_view', resolvedDefault);
+          safeWriteString(`bopoi_default_login_view_${loadedUser.id}`, resolvedDefault);
+          safeRemoveItem('bopoi_default_login_view_pending');
+        }
+
+        try {
+          const { data: safetyRows } = await sb
+            .from('user_safety_settings')
+            .select('*')
+            .eq('user_id', authUser.id)
+            .limit(1);
+          const safetyRow = Array.isArray(safetyRows) ? safetyRows[0] : null;
+          if (!unmounted && safetyRow) {
+            setSafetySettings({
+              hiddenWords: Array.isArray(safetyRow.hidden_words) ? safetyRow.hidden_words : [],
+              blockedSenders: Array.isArray(safetyRow.blocked_senders)
+                ? safetyRow.blocked_senders
+                : [],
+              allowPublicSharing: safetyRow.allow_public_sharing ?? true,
+            });
+          }
+        } catch {
+          // ignore non-fatal safety fetch error
+        }
+      } catch {
+        // Non-fatal session sync error
       }
     };
 
     loadSessionAndProfile();
 
-    const { data: authSub } = sb.auth.onAuthStateChange((_event, session) => {
-      if (session?.access_token) {
+    const { data: authSub } = sb.auth.onAuthStateChange((event, session) => {
+      if (session?.access_token && session.access_token !== lastRealtimeTokenRef.current) {
+        lastRealtimeTokenRef.current = session.access_token;
         try {
           sb.realtime.setAuth(session.access_token);
         } catch {
           // ignore
         }
       }
-      if (!session?.user) {
-        setIsAuthenticated(false);
-      } else if (!pendingAuthTransitionRef.current) {
-        loadSessionAndProfile();
+      if (event === 'SIGNED_OUT' || !session?.user) {
+        lastRealtimeTokenRef.current = null;
+        if (!isAuthTransitionLocked()) {
+          clearAuthState();
+        }
+      } else if (!isAuthTransitionLocked()) {
+        loadSessionAndProfile(session);
       }
     });
 
+    const handleStorageAuthSync = (e: StorageEvent) => {
+      if (!e.key) return;
+      if (e.key === 'bopoi_authenticated' && e.newValue === 'false') {
+        lastRealtimeTokenRef.current = null;
+        clearAuthState();
+        return;
+      }
+      if (e.key.startsWith('sb-') && e.key.endsWith('-auth-token')) {
+        if (!hasStoredSupabaseAuthToken()) {
+          lastRealtimeTokenRef.current = null;
+          clearAuthState();
+        } else {
+          loadSessionAndProfile();
+        }
+      }
+    };
+    window.addEventListener('storage', handleStorageAuthSync);
+
     return () => {
+      unmounted = true;
+      window.removeEventListener('storage', handleStorageAuthSync);
       authSub.subscription.unsubscribe();
     };
-  }, []);
+  }, [queryClient]);
 
-  // Load real profiles, creators, and notifications from Supabase
+  // Clear notifications on sign-out and hydrate public ask recipient from cached directory
   useEffect(() => {
-    if (!isSupabaseConfigured) return;
-
     const isLoggedInUser = Boolean(
       isAuthenticated && user.id && user.username && user.username !== 'student'
     );
-
     if (!isLoggedInUser) {
       setNotifications([]);
     }
-
-    const syncProfilesAndNotifications = async () => {
-      const [profilesData, notifsData] = await Promise.all([
-        fetchSupabaseProfiles(
-          isLoggedInUser ? user.id : undefined,
-          isLoggedInUser ? user.username : undefined
-        ),
-        isLoggedInUser ? fetchSupabaseNotifications(user.id) : Promise.resolve([]),
-      ]);
-
-      if (profilesData) {
-        setAccounts(profilesData.profiles);
-        setCreators(profilesData.creators);
-        if (profilesData.followEdges) {
-          setFollowEdges(profilesData.followEdges);
-        }
-        if (isLoggedInUser) {
-          const myProfile = profilesData.profiles.find(
-            (p) =>
-              p.id === user.id || p.username.toLowerCase() === user.username.toLowerCase()
-          );
-          if (myProfile) {
-            setUser((prev) => {
-              if (
-                prev.followersCount === myProfile.followersCount &&
-                prev.followingCount === myProfile.followingCount
-              ) {
-                return prev;
-              }
-              return {
-                ...prev,
-                followersCount: myProfile.followersCount,
-                followingCount: myProfile.followingCount,
-              };
-            });
-          }
-        }
-        // If askingRecipient is set by username, hydrate with real profile data
-        if (askingRecipient) {
-          const realRec = profilesData.profiles.find(
-            (p) => p.username.toLowerCase() === askingRecipient.username.toLowerCase()
-          );
-          if (realRec) setAskingRecipient(realRec);
-        }
+    if (askingRecipient?.username && accounts.length > 0) {
+      const askLower = askingRecipient.username.toLowerCase();
+      const realRec = accounts.find((p) => (p.username || '').toLowerCase() === askLower);
+      if (realRec && realRec.id !== askingRecipient.id) {
+        setAskingRecipient(realRec);
       }
-
-      if (isLoggedInUser && notifsData) {
-        setNotifications(notifsData);
-      } else if (!isLoggedInUser) {
-        setNotifications([]);
-      }
-    };
-
-    syncProfilesAndNotifications();
-  }, [user.id, user.username, isAuthenticated, askingRecipient?.username]);
+    }
+  }, [user.id, user.username, isAuthenticated, askingRecipient?.username, accounts]);
 
   // Dedicated Instant Realtime Stream for Inbox Messages, 1-on-1 DMs, Story Answers, Notifications, Room Chat & Post Comments
   useEffect(() => {
@@ -1694,12 +1711,14 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         },
         onAnonymousMessageInsert: (incomingMsg, meta) => {
           const curUser = userRef.current;
+          const curUserLower = (curUser.username || '').toLowerCase();
+          const incRecipientLower = (incomingMsg.recipientUsername || '').toLowerCase();
           const isForMe =
             Boolean(curUser.id && meta.recipientUserId && meta.recipientUserId === curUser.id) ||
             Boolean(
-              curUser.username &&
-                curUser.username !== 'student' &&
-                incomingMsg.recipientUsername.toLowerCase() === curUser.username.toLowerCase()
+              curUserLower &&
+                curUserLower !== 'student' &&
+                incRecipientLower === curUserLower
             ) ||
             Boolean(curUser.id && meta.senderUserId && meta.senderUserId === curUser.id) ||
             sentMessageIdsRef.current.includes(incomingMsg.id);
@@ -1712,8 +1731,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               (m) =>
                 m.id.startsWith('msg_') &&
                 m.text === incomingMsg.text &&
-                m.recipientUsername.toLowerCase() ===
-                  incomingMsg.recipientUsername.toLowerCase() &&
+                (m.recipientUsername || '').toLowerCase() === incRecipientLower &&
                 Math.abs(m.createdTimestamp - incomingMsg.createdTimestamp) < 20000
             );
             if (optIdx !== -1) {
@@ -1952,7 +1970,14 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setRooms((prev) => prev.filter((room) => room.id !== roomId));
         },
         onReconnected: () => {
-          queryClient.invalidateQueries({ refetchType: 'active' });
+          const now = Date.now();
+          if (now - lastStreamReconnectSyncRef.current < 30000) return;
+          lastStreamReconnectSyncRef.current = now;
+          queryClient.invalidateQueries({
+            queryKey: ['bopoi'],
+            stale: true,
+            refetchType: 'active',
+          });
         },
       },
       { authUserId: authUid }
@@ -1996,18 +2021,22 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           .from('user_safety_settings')
           .select('*')
           .eq('user_id', user.id)
-          .maybeSingle()
-          .then(({ data: safetyRow }) => {
-            if (safetyRow) {
-              setSafetySettings({
-                hiddenWords: Array.isArray(safetyRow.hidden_words) ? safetyRow.hidden_words : [],
-                blockedSenders: Array.isArray(safetyRow.blocked_senders)
-                  ? safetyRow.blocked_senders
-                  : [],
-                allowPublicSharing: safetyRow.allow_public_sharing ?? true,
-              });
-            }
-          });
+          .limit(1)
+          .then(
+            ({ data: safetyRows }) => {
+              const safetyRow = Array.isArray(safetyRows) ? safetyRows[0] : null;
+              if (safetyRow) {
+                setSafetySettings({
+                  hiddenWords: Array.isArray(safetyRow.hidden_words) ? safetyRow.hidden_words : [],
+                  blockedSenders: Array.isArray(safetyRow.blocked_senders)
+                    ? safetyRow.blocked_senders
+                    : [],
+                  allowPublicSharing: safetyRow.allow_public_sharing ?? true,
+                });
+              }
+            },
+            () => {}
+          );
       }
     };
 
@@ -2018,6 +2047,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     };
 
+    let lastGlobalReconnectSync = 0;
     const unsubscribe = subscribeToSupabaseRealtime(
       user.id || undefined,
       (table) => {
@@ -2065,8 +2095,14 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       },
       () => {
-        queryClient.invalidateQueries({ refetchType: 'active' });
-        syncAdminTablesFromSupabase();
+        const now = Date.now();
+        if (now - lastGlobalReconnectSync < 30000) return;
+        lastGlobalReconnectSync = now;
+        queryClient.invalidateQueries({
+          queryKey: ['bopoi'],
+          stale: true,
+          refetchType: 'active',
+        });
       }
     );
 
@@ -2075,18 +2111,19 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const handleWakeSync = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       const now = Date.now();
-      if (now - lastWakeSync < 2000) return;
+      if (now - lastWakeSync < 45000) return;
       lastWakeSync = now;
-      queryClient.invalidateQueries({ refetchType: 'active' });
-      syncAdminTablesFromSupabase();
+      queryClient.invalidateQueries({
+        queryKey: ['bopoi'],
+        stale: true,
+        refetchType: 'active',
+      });
     };
-    window.addEventListener('focus', handleWakeSync);
     window.addEventListener('online', handleWakeSync);
     document.addEventListener('visibilitychange', handleWakeSync);
 
     return () => {
       if (coalesceTimer) clearTimeout(coalesceTimer);
-      window.removeEventListener('focus', handleWakeSync);
       window.removeEventListener('online', handleWakeSync);
       document.removeEventListener('visibilitychange', handleWakeSync);
       unsubscribe();
@@ -2232,72 +2269,44 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Persist activeView and selected items to localStorage so reloading any page preserves state
   useEffect(() => {
-    try {
-      localStorage.setItem('bopoi_active_view', activeView);
-    } catch {
-      // ignore
-    }
+    safeWriteString('bopoi_active_view', activeView);
   }, [activeView]);
 
   useEffect(() => {
-    try {
-      if (selectedPost) {
-        localStorage.setItem('bopoi_selected_post', JSON.stringify(selectedPost));
-      }
-    } catch {
-      // ignore
+    if (selectedPost) {
+      safeWriteJson('bopoi_selected_post', selectedPost);
     }
   }, [selectedPost]);
 
   useEffect(() => {
-    try {
-      if (selectedPublicUser) {
-        localStorage.setItem('bopoi_selected_public_user', JSON.stringify(selectedPublicUser));
-      }
-    } catch {
-      // ignore
+    if (selectedPublicUser) {
+      safeWriteJson('bopoi_selected_public_user', selectedPublicUser);
     }
   }, [selectedPublicUser]);
 
   useEffect(() => {
-    try {
-      if (selectedMessage) {
-        localStorage.setItem('bopoi_selected_message', JSON.stringify(selectedMessage));
-      }
-    } catch {
-      // ignore
+    if (selectedMessage) {
+      safeWriteJson('bopoi_selected_message', selectedMessage);
     }
   }, [selectedMessage]);
 
   useEffect(() => {
-    try {
-      if (selectedAnswer) {
-        localStorage.setItem('bopoi_selected_answer', JSON.stringify(selectedAnswer));
-      }
-    } catch {
-      // ignore
+    if (selectedAnswer) {
+      safeWriteJson('bopoi_selected_answer', selectedAnswer);
     }
   }, [selectedAnswer]);
 
   useEffect(() => {
-    try {
-      if (askingRecipient) {
-        localStorage.setItem('bopoi_asking_recipient', JSON.stringify(askingRecipient));
-      }
-    } catch {
-      // ignore
+    if (askingRecipient) {
+      safeWriteJson('bopoi_asking_recipient', askingRecipient);
     }
   }, [askingRecipient]);
 
   useEffect(() => {
-    try {
-      if (selectedRoomId && selectedRoomId !== 'detail') {
-        localStorage.setItem('bopoi_selected_room', selectedRoomId);
-      } else if (!selectedRoomId && rooms.length > 0) {
-        setSelectedRoomId(rooms[0].id);
-      }
-    } catch {
-      // ignore
+    if (selectedRoomId && selectedRoomId !== 'detail') {
+      safeWriteString('bopoi_selected_room', selectedRoomId);
+    } else if (!selectedRoomId && rooms.length > 0) {
+      setSelectedRoomId(rooms[0].id);
     }
   }, [selectedRoomId, rooms]);
 
@@ -2313,7 +2322,10 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       if (typeof window !== 'undefined') {
         const saved = sessionStorage.getItem('bopoi_nav_history');
-        return saved ? JSON.parse(saved) : [];
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) return parsed;
+        }
       }
     } catch {
       // ignore
@@ -2361,7 +2373,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       if (typeof window !== 'undefined') {
         isInternalNavRef.current = true;
-        localStorage.setItem('bopoi_active_view', resolvedView);
+        safeWriteString('bopoi_active_view', resolvedView);
         const cleanHash =
           resolvedView === 'room-detail' && selectedRoomId
             ? `#room-${selectedRoomId}`
@@ -2402,7 +2414,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setActiveViewState(popped.view);
           if (typeof window !== 'undefined') {
             isInternalNavRef.current = true;
-            localStorage.setItem('bopoi_active_view', popped.view);
+            safeWriteString('bopoi_active_view', popped.view);
             const cleanHash =
               popped.view === 'room-detail' && popped.roomId
                 ? `#room-${popped.roomId}`
@@ -2442,7 +2454,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               if (target) setSelectedPost(target);
             }
             setActiveViewState(popEvent.state.view as ActiveAppView);
-            localStorage.setItem('bopoi_active_view', popEvent.state.view);
+            safeWriteString('bopoi_active_view', popEvent.state.view);
             return;
           }
         }
@@ -2532,17 +2544,18 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           !hash.startsWith('room-') &&
           !hash.startsWith('room=')
         ) {
-          const requestedView = hash as ActiveAppView;
+          const requestedView = sanitizeActiveView(hash, 'home');
           const safeView: ActiveAppView =
             requestedView === 'admin' && !isAdminUnlockedRef.current ? 'home' : requestedView;
           setActiveViewState(safeView);
-          if (safeView !== requestedView) {
-            window.history.replaceState({ view: 'home' }, '', `${window.location.pathname}#home`);
+          if (safeView !== hash) {
+            window.history.replaceState({ view: safeView }, '', `${window.location.pathname}#${safeView}`);
           }
         } else if (isFirstLoad) {
-          const rawRestored =
-            (localStorage.getItem('bopoi_active_view') as ActiveAppView) ||
-            getSavedStartupNavView();
+          const rawRestored = sanitizeActiveView(
+            safeReadString('bopoi_active_view'),
+            getSavedStartupNavView()
+          );
           const restored: ActiveAppView =
             rawRestored === 'admin' && !isAdminUnlockedRef.current
               ? getSavedStartupNavView()
@@ -2573,11 +2586,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     queryClient.setQueryData(['bopoi', 'socialPosts'], socialPosts);
     const timer = setTimeout(() => {
-      try {
-        localStorage.setItem('bopoi_social_posts', JSON.stringify(socialPosts.slice(0, 120)));
-      } catch {
-        // ignore quota errors
-      }
+      safeWriteJson('bopoi_social_posts', socialPosts, { trimArrayMax: 80 });
     }, 400);
     return () => clearTimeout(timer);
   }, [socialPosts, queryClient]);
@@ -2585,58 +2594,54 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     queryClient.setQueryData(['bopoi', 'rooms'], rooms);
     const timer = setTimeout(() => {
-      try {
-        localStorage.setItem('bopoi_rooms', JSON.stringify(rooms.slice(0, 60)));
-      } catch {
-        // ignore quota errors
-      }
+      safeWriteJson('bopoi_rooms', rooms, { trimArrayMax: 50 });
     }, 400);
     return () => clearTimeout(timer);
   }, [rooms, queryClient]);
 
-  // TanStack Query real-time synchronization
+  // TanStack Query real-time synchronization (calm intervals; Realtime pushes live updates)
   const { data: queriedPosts } = useQuery({
     queryKey: ['bopoi', 'socialPosts', user.id],
     queryFn: () => fetchSyncedSocialPosts(user.id || undefined),
-    staleTime: 2000,
-    refetchInterval: 4500,
+    staleTime: 30000,
+    refetchInterval: 60000,
     refetchIntervalInBackground: false,
   });
 
   const { data: queriedRooms } = useQuery({
     queryKey: ['bopoi', 'rooms', user.id],
     queryFn: () => fetchSyncedRooms(user.id || undefined),
-    staleTime: 2000,
+    staleTime: 20000,
     refetchInterval:
-      activeView === 'rooms' || activeView === 'room-detail' ? 2500 : 4000,
+      activeView === 'rooms' || activeView === 'room-detail' ? 25000 : 60000,
     refetchIntervalInBackground: false,
   });
 
   const { data: queriedMessages } = useQuery({
     queryKey: ['bopoi', 'messages', user.id],
     queryFn: () => fetchSyncedMessages(user.id || undefined),
-    staleTime: 1500,
+    staleTime: 20000,
     refetchInterval:
-      activeView === 'inbox' || activeView === 'message-detail' ? 2000 : 4000,
+      activeView === 'inbox' || activeView === 'message-detail' ? 25000 : 60000,
     refetchIntervalInBackground: false,
   });
 
-  // Silent background sync on view navigation so Inbox, MessageDetail, and Rooms always reflect latest server state without interrupting UI
+  // Silent background sync on view navigation only if cached view data is stale
   useEffect(() => {
     if (!isSupabaseConfigured) return;
     if (activeView === 'inbox' || activeView === 'message-detail') {
-      queryClient.invalidateQueries({ queryKey: ['bopoi', 'messages'] });
-      queryClient.invalidateQueries({ queryKey: ['bopoi', 'answers'] });
+      queryClient.invalidateQueries({ queryKey: ['bopoi', 'messages'], stale: true, refetchType: 'active' });
+      queryClient.invalidateQueries({ queryKey: ['bopoi', 'answers'], stale: true, refetchType: 'active' });
     } else if (activeView === 'rooms' || activeView === 'room-detail') {
-      queryClient.invalidateQueries({ queryKey: ['bopoi', 'rooms'] });
+      queryClient.invalidateQueries({ queryKey: ['bopoi', 'rooms'], stale: true, refetchType: 'active' });
     }
   }, [activeView, selectedRoomId, selectedMessage?.id, queryClient]);
 
   const { data: queriedAnswers } = useQuery({
     queryKey: ['bopoi', 'answers'],
     queryFn: () => fetchSyncedAnswers(),
-    staleTime: 2000,
-    refetchInterval: 4500,
+    staleTime: 30000,
+    refetchInterval: 60000,
     refetchIntervalInBackground: false,
   });
 
@@ -2650,19 +2655,19 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         user.username &&
         user.username !== 'student'
     ),
-    staleTime: 2000,
-    refetchInterval: 4500,
+    staleTime: 30000,
+    refetchInterval: 45000,
     refetchIntervalInBackground: false,
   });
 
   useQuery({
-    queryKey: ['bopoi', 'adminAndReports', user.id, isAdminUnlocked],
+    queryKey: ['bopoi', 'adminAndReports', user.id, isAdminUnlocked, activeView === 'admin'],
     queryFn: async () => {
       await syncAdminTablesFromSupabase();
       return true;
     },
-    staleTime: 5000,
-    refetchInterval: activeView === 'admin' ? 4000 : 10000,
+    staleTime: 30000,
+    refetchInterval: activeView === 'admin' ? 45000 : 120000,
     refetchIntervalInBackground: false,
   });
 
@@ -2673,8 +2678,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         user.id || undefined,
         user.username && user.username !== 'student' ? user.username : undefined
       ),
-    staleTime: 2500,
-    refetchInterval: 4500,
+    staleTime: 45000,
+    refetchInterval: 90000,
     refetchIntervalInBackground: false,
   });
 
@@ -2693,9 +2698,11 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setFollowEdges(queriedProfiles.followEdges);
     }
     if (isAuthenticated && user.username && user.username !== 'student') {
+      const targetUserLower = (user.username || '').toLowerCase();
       const myProfile = queriedProfiles.profiles.find(
         (p) =>
-          p.id === user.id || p.username.toLowerCase() === user.username.toLowerCase()
+          p.id === user.id ||
+          (targetUserLower && (p.username || '').toLowerCase() === targetUserLower)
       );
       if (myProfile) {
         setUser((prev) => {
@@ -2721,10 +2728,11 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     setSelectedPublicUser((prevPub) => {
       if (!prevPub) return null;
+      const pubLower = (prevPub.username || '').toLowerCase();
       const updatedCreator = queriedProfiles.creators.find(
         (c) =>
           c.id === prevPub.id ||
-          c.username.toLowerCase() === prevPub.username.toLowerCase()
+          (pubLower && (c.username || '').toLowerCase() === pubLower)
       );
       if (updatedCreator) {
         return {
@@ -2737,7 +2745,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const updatedProfile = queriedProfiles.profiles.find(
         (p) =>
           p.id === prevPub.id ||
-          p.username.toLowerCase() === prevPub.username.toLowerCase()
+          (pubLower && (p.username || '').toLowerCase() === pubLower)
       );
       if (updatedProfile) {
         return {
@@ -2882,7 +2890,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           !queriedRooms.some(
             (qr) =>
               qr.id === r.id ||
-              qr.name.trim().toLowerCase() === r.name.trim().toLowerCase()
+              (qr.name || '').trim().toLowerCase() === (r.name || '').trim().toLowerCase()
           )
       );
 
@@ -2924,14 +2932,6 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return finalRooms;
     });
   }, [queriedRooms, user.id, user.username]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('bopoi_rooms', JSON.stringify(rooms));
-    } catch {
-      // ignore
-    }
-  }, [rooms]);
 
   useEffect(() => {
     if (!queriedMessages) return;
@@ -3094,44 +3094,30 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [queryClient]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('bopoi_creators', JSON.stringify(creators));
-    } catch {
-      // ignore
-    }
+    safeWriteJson('bopoi_creators', creators, { trimArrayMax: 150 });
   }, [creators]);
 
   useEffect(() => {
-    try {
-      const sanitizedAccounts = accounts.map((acc) => ({
+    const sanitizedAccounts = accounts.map((acc) =>
+      sanitizeUserForLocalStorage({
         ...acc,
         email: acc.id === user.id ? acc.email : '',
-      }));
-      localStorage.setItem('bopoi_accounts', JSON.stringify(sanitizedAccounts));
-    } catch {
-      // ignore
-    }
+      })
+    );
+    safeWriteJson('bopoi_accounts', sanitizedAccounts, { trimArrayMax: 100 });
   }, [accounts, user.id]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('bopoi_authenticated', JSON.stringify(isAuthenticated));
-    } catch {
-      // ignore
-    }
+    safeWriteJson('bopoi_authenticated', isAuthenticated);
   }, [isAuthenticated]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('bopoi_sent_message_ids', JSON.stringify(sentMessageIds));
-    } catch {
-      // ignore
-    }
+    safeWriteJson('bopoi_sent_message_ids', sentMessageIds, { trimArrayMax: 200 });
   }, [sentMessageIds]);
 
   useEffect(() => {
     if (!isAuthenticated || !user.id || !user.username || user.username === 'student') return;
-    localStorage.setItem('bopoi_user', JSON.stringify(user));
+    safeWriteJson('bopoi_user', sanitizeUserForLocalStorage(user));
     syncCharacterToBackendStore({
       userId: user.id,
       username: user.username,
@@ -3165,11 +3151,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const valid = CHARACTER_MOODS.find((m) => m.id === moodId || m.eyesId === moodId);
     if (!valid) return;
     setCharacterMoodState(valid.id);
-    try {
-      localStorage.setItem('bopoi_character_mood', valid.id);
-    } catch {
-      // ignore
-    }
+    safeWriteString('bopoi_character_mood', valid.id);
     const updatedAvatar = applyMoodToAvatarUrl(user.avatarUrl, valid.id, user.username);
     syncCharacterToBackendStore({
       userId: user.id,
@@ -3183,7 +3165,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         .from('profiles')
         .update({ avatar_url: updatedAvatar, character_mood: valid.id })
         .eq('id', user.id)
-        .then(() => {});
+        .then(() => {}, () => {});
     }
     realtimeManager.publish('CHARACTER_MOOD_UPDATED', {
       username: user.username,
@@ -3193,22 +3175,32 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   useEffect(() => {
-    localStorage.setItem('bopoi_messages', JSON.stringify(allMessages));
+    safeWriteJson('bopoi_messages', allMessages, { trimArrayMax: 150 });
     queryClient.setQueryData(['bopoi', 'messages'], allMessages);
   }, [allMessages, queryClient]);
 
   useEffect(() => {
-    localStorage.setItem('bopoi_answers', JSON.stringify(answers));
+    safeWriteJson('bopoi_answers', answers);
     queryClient.setQueryData(['bopoi', 'answers'], answers);
   }, [answers, queryClient]);
 
   useEffect(() => {
-    localStorage.setItem('bopoi_safety', JSON.stringify(safetySettings));
+    safeWriteJson('bopoi_safety', safetySettings);
   }, [safetySettings]);
 
+  const lastToastRef = useRef<Map<string, number>>(new Map());
+  const lastStreamReconnectSyncRef = useRef(0);
+
   const showToast = (message: string, type: 'success' | 'info' | 'error' = 'info') => {
+    const cleanMsg = String(message || '').trim();
+    if (!cleanMsg) return;
+    const now = Date.now();
+    const prevShownAt = lastToastRef.current.get(cleanMsg) || 0;
+    if (now - prevShownAt < 2500) return;
+    lastToastRef.current.set(cleanMsg, now);
+
     const id = Math.random().toString(36).substring(2, 9);
-    setToasts((prev) => [...prev, { id, message, type }]);
+    setToasts((prev) => [...prev.slice(-2), { id, message: cleanMsg, type }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3200);
@@ -3218,7 +3210,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Active user's received messages
   const messages = isUserLoggedIn
-    ? allMessages.filter((m) => m.recipientUsername?.toLowerCase() === user.username.toLowerCase())
+    ? allMessages.filter(
+        (m) => (m.recipientUsername || '').toLowerCase() === (user.username || '').toLowerCase()
+      )
     : [];
 
   const visibleNotifications = isUserLoggedIn ? notifications : [];
@@ -3682,13 +3676,19 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const persistNewReportToBackends = (newReport: ModerationReport, skipSupabaseInsert = false) => {
     const envelope = serializeReportCaseEnvelope(newReport);
 
-    if (typeof fetch !== 'undefined') {
-      fetch('/api/reports/create', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ report: newReport }),
-      })
-        .then((res) => (res.ok ? res.json() : null))
+    if (typeof fetch !== 'undefined' && !isApiRouteUnavailable('/api/reports/create')) {
+      getSupabaseAuthHeaders()
+        .then((authHeaders) =>
+          fetch('/api/reports/create', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
+            body: JSON.stringify({ report: newReport }),
+          })
+        )
+        .then((res) => {
+          markApiRouteUnavailable('/api/reports/create', res.status);
+          return res.ok ? res.json() : null;
+        })
         .then((data) => {
           if (data?.id && data.id !== newReport.id) {
             setModerationReports((prev) =>
@@ -3728,27 +3728,31 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           admin_notes: envelope,
         })
         .select('id')
-        .maybeSingle()
-        .then(({ data }) => {
-          if (data?.id && data.id !== newReport.id) {
-            setModerationReports((prev) =>
-              prev.map((r) =>
-                r.id === newReport.id
-                  ? {
-                      ...r,
-                      id: data.id,
-                      ticketMessages: (r.ticketMessages || []).map((m) => ({
-                        ...m,
-                        reportId: data.id,
-                      })),
-                    }
-                  : r
-              )
-            );
-            setActiveReportTicketId((curr) => (curr === newReport.id ? data.id : curr));
-          }
-          syncAdminTablesFromSupabase();
-        });
+        .limit(1)
+        .then(
+          ({ data }) => {
+            const inserted = Array.isArray(data) ? data[0] : null;
+            if (inserted?.id && inserted.id !== newReport.id) {
+              setModerationReports((prev) =>
+                prev.map((r) =>
+                  r.id === newReport.id
+                    ? {
+                        ...r,
+                        id: inserted.id,
+                        ticketMessages: (r.ticketMessages || []).map((m) => ({
+                          ...m,
+                          reportId: inserted.id,
+                        })),
+                      }
+                    : r
+                )
+              );
+              setActiveReportTicketId((curr) => (curr === newReport.id ? inserted.id : curr));
+            }
+            syncAdminTablesFromSupabase();
+          },
+          () => {}
+        );
     }
   };
 
@@ -3815,17 +3819,23 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const envelope = serializeReportCaseEnvelope(updatedReport);
 
-    if (typeof fetch !== 'undefined') {
-      fetch('/api/reports/message', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          reportId,
-          message: newMsg,
-          fullReport: updatedReport,
-        }),
-      })
-        .then(() => broadcastReportSync())
+    if (typeof fetch !== 'undefined' && !isApiRouteUnavailable('/api/reports/message')) {
+      getSupabaseAuthHeaders()
+        .then((authHeaders) =>
+          fetch('/api/reports/message', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
+            body: JSON.stringify({
+              reportId,
+              message: newMsg,
+              fullReport: updatedReport,
+            }),
+          })
+        )
+        .then((res) => {
+          markApiRouteUnavailable('/api/reports/message', res.status);
+          broadcastReportSync();
+        })
         .catch(() => broadcastReportSync());
     } else {
       broadcastReportSync();
@@ -3892,12 +3902,17 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : { ...r, moderatorLastReadAt: now };
       })
     );
-    if (typeof fetch !== 'undefined') {
-      fetch('/api/reports/read', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reportId, viewerRole, timestamp: now }),
-      }).catch(() => {});
+    if (typeof fetch !== 'undefined' && !isApiRouteUnavailable('/api/reports/read')) {
+      getSupabaseAuthHeaders()
+        .then((authHeaders) =>
+          fetch('/api/reports/read', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
+            body: JSON.stringify({ reportId, viewerRole, timestamp: now }),
+          })
+        )
+        .then((res) => markApiRouteUnavailable('/api/reports/read', res.status))
+        .catch(() => {});
     }
   };
 
@@ -4069,20 +4084,21 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       createdTimestamp: now,
     };
     setModerationReports((prev) => [newTicketReport, ...prev]);
-    try {
-      const existingRaw = localStorage.getItem('bopoi_support_tickets');
-      const existing = existingRaw ? JSON.parse(existingRaw) : [];
-      existing.unshift({
-        id: ticketId,
-        username: user.username,
-        subject: cleanSubject,
-        message: cleanMessage,
-        createdAt: new Date().toISOString(),
-      });
-      localStorage.setItem('bopoi_support_tickets', JSON.stringify(existing.slice(0, 50)));
-    } catch {
-      // ignore storage errors
-    }
+    const existing = safeReadJsonArray<Record<string, any>>('bopoi_support_tickets', []);
+    safeWriteJson(
+      'bopoi_support_tickets',
+      [
+        {
+          id: ticketId,
+          username: user.username,
+          subject: cleanSubject,
+          message: cleanMessage,
+          createdAt: new Date().toISOString(),
+        },
+        ...existing,
+      ],
+      { trimArrayMax: 50 }
+    );
     persistNewReportToBackends(newTicketReport, false);
     showToast(`Ticket opened (${cleanSubject}). Chat with moderators in Settings!`, 'success');
     return newTicketReport;
@@ -4113,7 +4129,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             custom_prompt: next.customPrompt,
           })
           .eq('id', prev.id)
-          .then(() => {});
+          .then(() => {}, () => {});
       }
       if (safeUpdates.avatarUrl || safeUpdates.displayName || safeUpdates.username) {
         setSocialPosts((posts) =>
@@ -4162,7 +4178,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       supabase
         .from('user_safety_settings')
         .upsert({ user_id: user.id, hidden_words: nextWords }, { onConflict: 'user_id' })
-        .then(() => {});
+        .then(() => {}, () => {});
     }
     showToast(`Added "${trimmed}" to blocked words list.`, 'success');
   };
@@ -4185,7 +4201,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           supabase
             .from('user_safety_settings')
             .upsert({ user_id: user.id, hidden_words: nextWords }, { onConflict: 'user_id' })
-            .then(() => {});
+            .then(() => {}, () => {});
         }
         showToast(`Removed "${word}" from filter.`, 'info');
       },
@@ -4263,7 +4279,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
     }));
     if (supabase && /^[0-9a-f-]{36}$/i.test(existing.id)) {
-      supabase.rpc('toggle_answer_like', { p_answer_id: existing.id }).then(() => {});
+      supabase.rpc('toggle_answer_like', { p_answer_id: existing.id }).then(() => {}, () => {});
     }
   };
 
@@ -4283,7 +4299,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const found = accounts.find(
-      (a) => a.username.toLowerCase() === query || a.email.toLowerCase() === query
+      (a) =>
+        (a.username || '').toLowerCase() === query ||
+        (a.email || '').toLowerCase() === query
     );
 
     const sb = supabase;
@@ -4294,6 +4312,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (options?.deferCommit) {
         pendingAuthTransitionRef.current = true;
+        pendingAuthTransitionSinceRef.current = Date.now();
       }
 
       try {
@@ -4301,11 +4320,12 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         let preloadedProfile: any = null;
 
         if (!targetEmail) {
-          const { data: lookupRow } = await sb
-            .from('profiles')
-            .select('*')
-            .ilike('username', query)
-            .maybeSingle();
+          const { data: lookupRows } = await withAuthTimeout(
+            sb.from('profiles').select('*').ilike('username', query).limit(1),
+            10000,
+            'Request timed out — please check your connection and try again.'
+          );
+          const lookupRow = Array.isArray(lookupRows) ? lookupRows[0] : null;
           if (lookupRow) {
             preloadedProfile = lookupRow;
             if (lookupRow.email) {
@@ -4318,29 +4338,55 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           targetEmail = `${query}@bopoi.edu.ng`;
         }
 
-        const { data, error } = await sb.auth.signInWithPassword({
-          email: targetEmail,
-          password,
-        });
+        const { data, error } = await withAuthTimeout(
+          sb.auth.signInWithPassword({
+            email: targetEmail,
+            password,
+          }),
+          15000,
+          'Request timed out — please check your connection and try again.'
+        );
 
-        if (error || !data.user) {
+        if (error || !data?.user || !data?.session) {
           pendingAuthTransitionRef.current = false;
+          pendingAuthTransitionSinceRef.current = 0;
+          const rawErr = error?.message || '';
+          const friendlyError = rawErr.toLowerCase().includes('email not confirmed')
+            ? 'Please confirm your email via the link sent to your inbox before logging in.'
+            : rawErr.toLowerCase().includes('invalid login credentials')
+            ? 'Incorrect username/email or password. Please check and try again.'
+            : rawErr.toLowerCase().includes('rate limit')
+            ? 'Too many login attempts. Please wait a minute and try again.'
+            : rawErr || 'Invalid username/email or password.';
           return {
             success: false,
-            error: error?.message || 'Invalid username/email or password.',
+            error: friendlyError,
           };
         }
 
-        const profileRow =
-          preloadedProfile && preloadedProfile.id === data.user.id
-            ? preloadedProfile
-            : (
-                await sb
-                  .from('profiles')
-                  .select('*')
-                  .eq('id', data.user.id)
-                  .maybeSingle()
-              ).data;
+        if (data.session?.access_token) {
+          lastRealtimeTokenRef.current = data.session.access_token;
+          try {
+            sb.realtime.setAuth(data.session.access_token);
+          } catch {
+            // ignore
+          }
+        }
+
+        let profileRow =
+          preloadedProfile && preloadedProfile.id === data.user.id ? preloadedProfile : null;
+        if (!profileRow) {
+          try {
+            const { data: profileRows } = await withAuthTimeout(
+              sb.from('profiles').select('*').eq('id', data.user.id).limit(1),
+              8000,
+              'Profile fetch timed out'
+            );
+            profileRow = Array.isArray(profileRows) ? profileRows[0] ?? null : null;
+          } catch {
+            profileRow = null;
+          }
+        }
 
         const meta = data.user.user_metadata || {};
         const resolvedUsername =
@@ -4359,7 +4405,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             profileRow?.avatar_url ||
             meta.avatar_url ||
             found?.avatarUrl ||
-            user.avatarUrl,
+            user.avatarUrl ||
+            DEFAULT_GUEST_USER.avatarUrl,
           bio: profileRow?.bio || meta.bio || '',
           linkActive: profileRow?.link_active ?? true,
           followersCount: profileRow?.followers_count ?? 0,
@@ -4374,47 +4421,66 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           role:
             profileRow?.role ||
             (profileRow?.is_admin ? 'admin' : profileRow?.is_creator ? 'creator' : 'student'),
-          onboardingCompleted: true,
+          onboardingCompleted: Boolean(
+            profileRow?.onboarding_completed ?? meta.onboarding_completed ?? true
+          ),
         };
+
+        if (!profileRow) {
+          sb.from('profiles')
+            .upsert(
+              {
+                id: loadedUser.id,
+                username: loadedUser.username,
+                display_name: loadedUser.displayName,
+                email: loadedUser.email,
+                avatar_url: loadedUser.avatarUrl,
+                bio: loadedUser.bio,
+                campus: loadedUser.campus,
+                custom_prompt: loadedUser.customPrompt,
+                link_active: true,
+                onboarding_completed: loadedUser.onboardingCompleted,
+              },
+              { onConflict: 'id' }
+            )
+            .then(() => {}, () => {});
+        }
 
         const commitLogin = () => {
           pendingAuthTransitionRef.current = false;
-          let hasPendingPreLogin = false;
-          try {
-            hasPendingPreLogin = isValidStartupNavView(
-              localStorage.getItem('bopoi_default_login_view_pending')
-            );
-          } catch {
-            // ignore
-          }
+          pendingAuthTransitionSinceRef.current = 0;
+          const hasPendingPreLogin = isValidStartupNavView(
+            safeReadString('bopoi_default_login_view_pending')
+          );
           const startupTarget = getSavedStartupNavView(
             loadedUser.id,
             data.user?.user_metadata?.default_login_view
           );
           setDefaultLoginViewState(startupTarget);
-          try {
-            localStorage.setItem('bopoi_default_login_view', startupTarget);
-            localStorage.setItem(`bopoi_default_login_view_${loadedUser.id}`, startupTarget);
-            localStorage.removeItem('bopoi_default_login_view_pending');
-          } catch {
-            // ignore
-          }
+          safeWriteString('bopoi_default_login_view', startupTarget);
+          safeWriteString(`bopoi_default_login_view_${loadedUser.id}`, startupTarget);
+          safeRemoveItem('bopoi_default_login_view_pending');
           if (hasPendingPreLogin && sb) {
             sb.auth.updateUser({ data: { default_login_view: startupTarget } }).catch(() => {});
+          }
+          if (userRef.current.id && userRef.current.id !== loadedUser.id) {
+            queryClient.cancelQueries({ queryKey: ['bopoi'] });
+            queryClient.removeQueries({ queryKey: ['bopoi'] });
           }
           setUser(loadedUser);
           setIsAuthenticated(true);
           setSelectedMessage(null);
           setAccounts((prev) => [
             loadedUser,
-            ...prev.filter((a) => a.username.toLowerCase() !== loadedUser.username.toLowerCase()),
+            ...prev.filter(
+              (a) => (a.username || '').toLowerCase() !== loadedUser.username.toLowerCase()
+            ),
           ]);
           setActiveView(startupTarget);
           showToast(
             `Welcome back, ${loadedUser.displayName} (@${loadedUser.username})!`,
             'success'
           );
-          queryClient.invalidateQueries();
         };
 
         if (!options?.deferCommit) {
@@ -4428,6 +4494,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       } catch (err: any) {
         pendingAuthTransitionRef.current = false;
+        pendingAuthTransitionSinceRef.current = 0;
         return {
           success: false,
           error: err?.message || 'Unable to sign in right now. Please try again.',
@@ -4438,15 +4505,12 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (found && !found.isAdmin && found.role !== 'admin') {
       const commitLocalLogin = () => {
         pendingAuthTransitionRef.current = false;
+        pendingAuthTransitionSinceRef.current = 0;
         const startupTarget = getSavedStartupNavView(found.id);
         setDefaultLoginViewState(startupTarget);
-        try {
-          localStorage.setItem('bopoi_default_login_view', startupTarget);
-          localStorage.setItem(`bopoi_default_login_view_${found.id}`, startupTarget);
-          localStorage.removeItem('bopoi_default_login_view_pending');
-        } catch {
-          // ignore
-        }
+        safeWriteString('bopoi_default_login_view', startupTarget);
+        safeWriteString(`bopoi_default_login_view_${found.id}`, startupTarget);
+        safeRemoveItem('bopoi_default_login_view_pending');
         setUser(found);
         setIsAuthenticated(true);
         setSelectedMessage(null);
@@ -4487,6 +4551,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ): Promise<{
     success: boolean;
     error?: string;
+    requiresEmailConfirmation?: boolean;
     user?: UserProfile;
     commit?: () => void;
   }> => {
@@ -4503,13 +4568,16 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (['student', 'anonymous', 'admin', 'bopoi', 'support'].includes(cleanUsername)) {
       return { success: false, error: 'This username is reserved. Please pick another one.' };
     }
-    if (accounts.some((a) => a.username.toLowerCase() === cleanUsername)) {
-      return { success: false, error: `@${cleanUsername} is already taken. Please choose another username.` };
+    if (accounts.some((a) => (a.username || '').toLowerCase() === cleanUsername)) {
+      return {
+        success: false,
+        error: `@${cleanUsername} is already taken. Please choose another username.`,
+      };
     }
     if (!params.password || params.password.length < 8) {
       return { success: false, error: 'Password must be at least 8 characters long.' };
     }
-    const cleanEmail = params.email.trim() || `${cleanUsername}@bopoi.edu.ng`;
+    const cleanEmail = params.email.trim().toLowerCase() || `${cleanUsername}@bopoi.edu.ng`;
     const fallbackId =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
@@ -4569,43 +4637,79 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (sb) {
       try {
         pendingAuthTransitionRef.current = true;
-        const { data, error } = await sb.auth.signUp({
-          email: cleanEmail,
-          password: params.password,
-          options: {
-            data: {
-              username: cleanUsername,
-              display_name: params.displayName.trim(),
-              avatar_url: params.avatarUrl,
-              campus: params.campus || 'Chrisland University',
-              bio: newAccount.bio,
-              onboarding_completed: false,
+        pendingAuthTransitionSinceRef.current = Date.now();
+        const { data, error } = await withAuthTimeout(
+          sb.auth.signUp({
+            email: cleanEmail,
+            password: params.password,
+            options: {
+              data: {
+                username: cleanUsername,
+                display_name: params.displayName.trim(),
+                avatar_url: params.avatarUrl,
+                campus: params.campus || 'Chrisland University',
+                bio: newAccount.bio,
+                onboarding_completed: false,
+              },
             },
-          },
-        });
+          }),
+          15000,
+          'Request timed out — please check your connection and try again.'
+        );
 
         if (error) {
+          pendingAuthTransitionRef.current = false;
+          pendingAuthTransitionSinceRef.current = 0;
           const msg = error.message || '';
-          const isRateLimit =
-            msg.toLowerCase().includes('rate limit') ||
-            msg.toLowerCase().includes('email rate');
-          if (!isRateLimit) {
-            pendingAuthTransitionRef.current = false;
-            return {
-              success: false,
-              error: msg || 'Unable to register account. Please check your details.',
-            };
+          const friendly = msg.toLowerCase().includes('rate limit') ||
+            msg.toLowerCase().includes('email rate')
+            ? 'Signup email limit reached on Supabase right now. Wait a few minutes or disable Email Confirmation in Supabase Auth settings.'
+            : msg.toLowerCase().includes('already registered')
+            ? 'An account with this email already exists. Try logging in instead.'
+            : msg || 'Unable to register account. Please check your details.';
+          return {
+            success: false,
+            error: friendly,
+          };
+        }
+
+        if (!data?.user?.id) {
+          pendingAuthTransitionRef.current = false;
+          pendingAuthTransitionSinceRef.current = 0;
+          return {
+            success: false,
+            error: 'Signup did not return a user account. Please check your email and try again.',
+          };
+        }
+
+        // If Supabase "Confirm email" is ON, signUp creates the user without an active session
+        if (!data.session) {
+          pendingAuthTransitionRef.current = false;
+          pendingAuthTransitionSinceRef.current = 0;
+          return {
+            success: false,
+            requiresEmailConfirmation: true,
+            error: `Confirmation link sent to ${cleanEmail}. Verify your email first, then log in!`,
+          };
+        }
+
+        if (data.session.access_token) {
+          lastRealtimeTokenRef.current = data.session.access_token;
+          try {
+            sb.realtime.setAuth(data.session.access_token);
+          } catch {
+            // ignore
           }
         }
 
-        const resolvedId = data?.user?.id || fallbackId;
+        const resolvedId = data.user.id;
         const realUser: UserProfile = { ...newAccount, id: resolvedId };
 
-        if (data?.user?.id) {
-          sb.from('profiles')
-            .upsert(
+        try {
+          await withAuthTimeout(
+            sb.from('profiles').upsert(
               {
-                id: data.user.id,
+                id: resolvedId,
                 username: cleanUsername,
                 display_name: realUser.displayName,
                 email: cleanEmail,
@@ -4617,27 +4721,31 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 onboarding_completed: false,
               },
               { onConflict: 'id' }
-            )
-            .then(() => {});
+            ),
+            8000,
+            'Profile creation timed out'
+          );
+        } catch {
+          // Non-fatal: session is active and profile row can heal on reload
         }
 
         const commitRegistration = () => {
           pendingAuthTransitionRef.current = false;
-          try {
-            localStorage.removeItem('bopoi_onboarding_completed');
-          } catch {
-            // ignore
-          }
+          pendingAuthTransitionSinceRef.current = 0;
+          safeRemoveItem('bopoi_onboarding_completed');
+          queryClient.cancelQueries({ queryKey: ['bopoi'] });
+          queryClient.removeQueries({ queryKey: ['bopoi'] });
           setUser(realUser);
           setIsAuthenticated(true);
           setAccounts((prev) => {
-            const filtered = prev.filter((a) => a.username.toLowerCase() !== cleanUsername);
+            const filtered = prev.filter(
+              (a) => (a.username || '').toLowerCase() !== cleanUsername
+            );
             return [realUser, ...filtered];
           });
           runColdStartActivation(resolvedId);
           setActiveView('onboarding');
           showToast(`Account @${cleanUsername} created! Welcome to your campus guide.`, 'success');
-          queryClient.invalidateQueries();
         };
 
         if (!options?.deferCommit) {
@@ -4649,20 +4757,22 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           user: realUser,
           commit: commitRegistration,
         };
-      } catch {
+      } catch (err: any) {
         pendingAuthTransitionRef.current = false;
+        pendingAuthTransitionSinceRef.current = 0;
+        return {
+          success: false,
+          error: err?.message || 'Unable to register right now. Please try again.',
+        };
       }
     }
 
     const commitLocalRegistration = () => {
       pendingAuthTransitionRef.current = false;
-      try {
-        localStorage.removeItem('bopoi_onboarding_completed');
-      } catch {
-        // ignore
-      }
+      pendingAuthTransitionSinceRef.current = 0;
+      safeRemoveItem('bopoi_onboarding_completed');
       setAccounts((prev) => {
-        const filtered = prev.filter((a) => a.username.toLowerCase() !== cleanUsername);
+        const filtered = prev.filter((a) => (a.username || '').toLowerCase() !== cleanUsername);
         return [newAccount, ...filtered];
       });
       setUser(newAccount);
@@ -4705,19 +4815,15 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       onboardingCompleted: true,
     });
 
-    try {
-      localStorage.setItem('bopoi_onboarding_completed', 'true');
-      if (targetUserId) {
-        localStorage.setItem(`bopoi_onboarding_completed_${targetUserId}`, 'true');
-      }
-      if (targetUsername) {
-        localStorage.setItem(
-          `bopoi_onboarding_completed_${targetUsername.toLowerCase()}`,
-          'true'
-        );
-      }
-    } catch {
-      // ignore storage errors
+    safeWriteString('bopoi_onboarding_completed', 'true');
+    if (targetUserId) {
+      safeWriteString(`bopoi_onboarding_completed_${targetUserId}`, 'true');
+    }
+    if (targetUsername) {
+      safeWriteString(
+        `bopoi_onboarding_completed_${targetUsername.toLowerCase()}`,
+        'true'
+      );
     }
 
     if (supabase) {
@@ -4732,7 +4838,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           .from('profiles')
           .update({ onboarding_completed: true })
           .eq('id', targetUserId)
-          .then(() => {});
+          .then(() => {}, () => {});
       }
     }
 
@@ -4763,16 +4869,15 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       variant: 'danger',
       icon: 'logout',
       onConfirm: () => {
+        clearCachedSupabaseSession();
         if (supabase) {
           supabase.auth.signOut().catch(() => {});
         }
-        try {
-          localStorage.removeItem('bopoi_user');
-          localStorage.removeItem('bopoi_notifications');
-          localStorage.setItem('bopoi_authenticated', 'false');
-        } catch {
-          // ignore
-        }
+        safeRemoveItem('bopoi_user');
+        safeRemoveItem('bopoi_notifications');
+        safeWriteString('bopoi_authenticated', 'false');
+        queryClient.cancelQueries({ queryKey: ['bopoi'] });
+        queryClient.removeQueries({ queryKey: ['bopoi'] });
         setNotifications([]);
         setUser(DEFAULT_GUEST_USER);
         setIsAuthenticated(false);
@@ -5269,31 +5374,34 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     followEdges.forEach((e) => {
       if (
         (user.id && e.followerId === user.id) ||
-        (myUsernameLower && e.followerUsername.toLowerCase() === myUsernameLower)
+        (myUsernameLower && (e.followerUsername || '').toLowerCase() === myUsernameLower)
       ) {
-        myFollowedSet.add(e.followingUsername.toLowerCase());
-        if (e.followingId) myFollowedSet.add(e.followingId.toLowerCase());
+        if (e.followingUsername) myFollowedSet.add(e.followingUsername.toLowerCase());
+        if (e.followingId) myFollowedSet.add(String(e.followingId).toLowerCase());
       }
     });
     creators.forEach((c) => {
-      if (c.isFollowing) {
-        const pairKey = `${myUsernameLower}->${c.username.toLowerCase()}`;
+      if (c.isFollowing && c.username) {
+        const cLower = c.username.toLowerCase();
+        const pairKey = `${myUsernameLower}->${cLower}`;
         if (!tombstones.has(pairKey)) {
-          myFollowedSet.add(c.username.toLowerCase());
-          if (c.id) myFollowedSet.add(c.id.toLowerCase());
+          myFollowedSet.add(cLower);
+          if (c.id) myFollowedSet.add(String(c.id).toLowerCase());
         }
       }
     });
 
     creators.forEach((c) => {
+      if (!c.username) return;
       const uLower = c.username.toLowerCase();
       dir.set(uLower, {
         ...c,
-        isFollowing: myFollowedSet.has(uLower) || myFollowedSet.has(c.id.toLowerCase()),
+        isFollowing: myFollowedSet.has(uLower) || (c.id ? myFollowedSet.has(String(c.id).toLowerCase()) : false),
       });
     });
 
     accounts.forEach((a) => {
+      if (!a.username) return;
       const uLower = a.username.toLowerCase();
       if (!dir.has(uLower)) {
         dir.set(uLower, {
@@ -5305,7 +5413,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           bio: a.bio || '',
           followersCount: a.followersCount ?? 0,
           followingCount: a.followingCount ?? 0,
-          isFollowing: myFollowedSet.has(uLower) || myFollowedSet.has(a.id.toLowerCase()),
+          isFollowing: myFollowedSet.has(uLower) || (a.id ? myFollowedSet.has(String(a.id).toLowerCase()) : false),
           isVerified: Boolean(a.isVerified || a.isCreator),
           isAdmin: Boolean(a.isAdmin || a.role === 'admin'),
         });
@@ -5998,9 +6106,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!targetRoom) return;
 
     const isCreator = Boolean(
-      (user.id && targetRoom.creatorUserId === user.id) ||
-        (user.displayName && targetRoom.creatorName === user.displayName) ||
-        !targetRoom.creatorUserId
+      user.id && targetRoom.creatorUserId && targetRoom.creatorUserId === user.id
     );
     if (!isCreator && !isAdminUnlocked) {
       showToast('Only the room creator or an admin can customize this room icon', 'error');
@@ -6182,9 +6288,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         let sessionUserId: string | null = null;
         try {
-          const { data: sessionData } = await sb.auth.getSession();
-          if (sessionData?.session?.user?.id) {
-            sessionUserId = sessionData.session.user.id;
+          const session = await getCoalescedSession();
+          if (session?.user?.id) {
+            sessionUserId = session.user.id;
           }
         } catch {
           // ignore
@@ -6219,53 +6325,44 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           .select('id')
           .single();
 
-        if (error && primaryAuthorUserId !== null) {
-          const retry = await sb
-            .from('room_messages')
-            .insert({
-              ...basePayload,
-              author_user_id: null,
-            })
-            .select('id')
-            .single();
-          inserted = retry.data;
-          error = retry.error;
-        }
-
         if (!error && inserted?.id) {
           reconcileRealMsgId(String(inserted.id));
           return;
         }
 
-        // Fallback to server-side persistence if client insert was blocked by RLS
-        try {
-          const res = await fetch('/api/rooms/send-message', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              roomId,
-              authorUserId: primaryAuthorUserId,
-              authorName: newMsg.authorName,
-              authorUsername: newMsg.authorUsername,
-              authorAvatar: newMsg.authorAvatar || null,
-              authorCampus: newMsg.authorCampus || null,
-              authorMaskEmoji: newMsg.authorMaskEmoji || null,
-              authorAlias: newMsg.authorAlias || null,
-              isAnonymous: isAnon,
-              text: serializedText,
-              replyToId: validReplyToId,
-              replyToAuthorName: replyTo?.authorName || null,
-              replyToText: replyTo?.text || null,
-            }),
-          });
-          if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
-            const json = await res.json();
-            if (json?.id) {
-              reconcileRealMsgId(String(json.id));
+        // Fallback to server-side persistence if available and client insert was blocked by RLS
+        if (!isApiRouteUnavailable('/api/rooms/send-message')) {
+          try {
+            const authHeaders = await getSupabaseAuthHeaders();
+            const res = await fetch('/api/rooms/send-message', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...authHeaders },
+              body: JSON.stringify({
+                roomId,
+                authorUserId: primaryAuthorUserId,
+                authorName: newMsg.authorName,
+                authorUsername: newMsg.authorUsername,
+                authorAvatar: newMsg.authorAvatar || null,
+                authorCampus: newMsg.authorCampus || null,
+                authorMaskEmoji: newMsg.authorMaskEmoji || null,
+                authorAlias: newMsg.authorAlias || null,
+                isAnonymous: isAnon,
+                text: serializedText,
+                replyToId: validReplyToId,
+                replyToAuthorName: replyTo?.authorName || null,
+                replyToText: replyTo?.text || null,
+              }),
+            });
+            markApiRouteUnavailable('/api/rooms/send-message', res.status);
+            if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+              const json = await res.json();
+              if (json?.id) {
+                reconcileRealMsgId(String(json.id));
+              }
             }
+          } catch {
+            // Kept in local room message backup store
           }
-        } catch {
-          // Kept in local room message backup store
         }
       })();
     }
@@ -6374,16 +6471,16 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (supabase && /^[0-9a-f-]{36}$/i.test(roomId)) {
       if (!wasJoined) {
-        supabase.rpc('toggle_join_room', { p_room_id: roomId }).then(() => {});
+        supabase.rpc('toggle_join_room', { p_room_id: roomId }).then(() => {}, () => {});
       }
-      supabase.rpc('room_presence_heartbeat', { p_room_id: roomId }).then(() => {});
+      supabase.rpc('room_presence_heartbeat', { p_room_id: roomId }).then(() => {}, () => {});
     }
 
     try {
       if (typeof window !== 'undefined') {
         isInternalNavRef.current = true;
-        localStorage.setItem('bopoi_selected_room', roomId);
-        localStorage.setItem('bopoi_active_view', 'room-detail');
+        safeWriteString('bopoi_selected_room', roomId);
+        safeWriteString('bopoi_active_view', 'room-detail');
         window.history.pushState(
           { view: 'room-detail', roomId },
           '',
@@ -6969,14 +7066,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     setModerationReports((prev) => [newReport, ...prev]);
-    try {
-      const existingRaw = localStorage.getItem('bopoi_reported_posts');
-      const existing: string[] = existingRaw ? JSON.parse(existingRaw) : [];
-      if (!existing.includes(postId)) {
-        localStorage.setItem('bopoi_reported_posts', JSON.stringify([...existing, postId]));
-      }
-    } catch {
-      // ignore
+    const existing = safeReadJsonArray<string>('bopoi_reported_posts', []);
+    if (!existing.includes(postId)) {
+      safeWriteJson('bopoi_reported_posts', [...existing, postId], { trimArrayMax: 150 });
     }
 
     persistNewReportToBackends(newReport, false);
@@ -7241,7 +7333,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             await sb.from('profiles').update(corePatch).ilike('username', targetUsername);
           }
         }
-        queryClient.invalidateQueries();
+        queryClient.invalidateQueries({ queryKey: ['bopoi', 'profiles'] });
       };
       runUpdate();
     }
@@ -7354,7 +7446,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? supabase.from('profiles').delete().eq('id', targetUserId)
             : supabase.from('profiles').delete().ilike('username', uname);
           delQuery.then(() => {
-            queryClient.invalidateQueries();
+            queryClient.invalidateQueries({ queryKey: ['bopoi', 'profiles'] });
           });
         }
 
@@ -7450,7 +7542,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           { onConflict: 'username' }
         )
         .then(() => {
-          queryClient.invalidateQueries();
+          queryClient.invalidateQueries({ queryKey: ['bopoi', 'profiles'] });
         });
     }
 
@@ -7946,7 +8038,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setAccounts((prev) =>
               prev.map((a) =>
                 a.id === targetUid ||
-                a.username.toLowerCase() === offendingPost.authorUsername.toLowerCase()
+                (Boolean(offendingPost.authorUsername) &&
+                  (a.username || '').toLowerCase() ===
+                    (offendingPost.authorUsername || '').toLowerCase())
                   ? {
                       ...a,
                       isSuspended: true,
@@ -7963,19 +8057,25 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? serializeReportCaseEnvelope(resolvedReportSnapshot)
           : options?.adminNotes || null;
 
-        if (typeof fetch !== 'undefined') {
-          fetch('/api/reports/resolve', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              reportId,
-              status,
-              systemMessage: sysMsg,
-              adminNotes: options?.adminNotes,
-              fullReport: resolvedReportSnapshot || targetReport,
-            }),
-          })
-            .then(() => broadcastReportSync())
+        if (typeof fetch !== 'undefined' && !isApiRouteUnavailable('/api/reports/resolve')) {
+          getSupabaseAuthHeaders()
+            .then((authHeaders) =>
+              fetch('/api/reports/resolve', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...authHeaders },
+                body: JSON.stringify({
+                  reportId,
+                  status,
+                  systemMessage: sysMsg,
+                  adminNotes: options?.adminNotes,
+                  fullReport: resolvedReportSnapshot || targetReport,
+                }),
+              })
+            )
+            .then((res) => {
+              markApiRouteUnavailable('/api/reports/resolve', res.status);
+              broadcastReportSync();
+            })
             .catch(() => broadcastReportSync());
         } else {
           broadcastReportSync();
@@ -8206,7 +8306,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [allMessages, adminExtraMessages]);
 
   const resetToDemo = () => {
-    queryClient.invalidateQueries();
+    queryClient.invalidateQueries({ queryKey: ['bopoi'], refetchType: 'active' });
     syncAdminTablesFromSupabase();
     showToast('Refreshed live data from database', 'info');
   };

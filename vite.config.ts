@@ -11,6 +11,19 @@ export default defineConfig(() => {
         '@': path.resolve('.'),
       },
     },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'lucide-react',
+        '@supabase/supabase-js',
+        '@tanstack/react-query',
+        'framer-motion',
+        'canvas-confetti',
+        'html-to-image',
+      ],
+    },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.

@@ -78,8 +78,16 @@ function normalizeUrl(rawUrl?: unknown): string | undefined {
   if (typeof rawUrl !== 'string') return undefined;
   const trimmed = rawUrl.trim();
   if (!trimmed) return undefined;
-  if (trimmed.startsWith('//')) return `https:${trimmed}`;
-  return trimmed;
+  const candidate = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 export function normalizeKlipyGifItem(raw: any): NormalizedKlipyGifItem | null {
@@ -236,12 +244,12 @@ export async function fetchKlipyCatalog(params: {
   });
 
   if (!upstream.ok) {
-    const errText = await upstream.text().catch(() => '');
+    await upstream.text().catch(() => '');
     return {
       ok: false,
       configured: true,
       status: upstream.status,
-      error: errText || `Klipy API responded with status ${upstream.status}`,
+      error: `GIF service responded with status ${upstream.status}`,
       items: [],
       hasNext: false,
     };

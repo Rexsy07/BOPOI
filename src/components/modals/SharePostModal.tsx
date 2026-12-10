@@ -51,16 +51,17 @@ export const SharePostModal: React.FC = () => {
 
   const postTypeLabel =
     sharingPost.type === 'confession'
-      ? 'Campus Confession'
+      ? 'Anonymous Confession'
       : sharingPost.type === 'poll'
-      ? 'Live Campus Poll'
+      ? 'Live Poll'
       : sharingPost.type === 'discussion'
-      ? 'Student Discussion'
-      : 'Campus Post';
+      ? 'Discussion Thread'
+      : 'Post';
 
+  const safeContent = String(sharingPost.content || '');
   const shareHeadline = sharingPost.title
-    ? `${sharingPost.title} — ${sharingPost.content.slice(0, 90)}${sharingPost.content.length > 90 ? '...' : ''}`
-    : `${sharingPost.content.slice(0, 110)}${sharingPost.content.length > 110 ? '...' : ''}`;
+    ? `${sharingPost.title} — ${safeContent.slice(0, 90)}${safeContent.length > 90 ? '...' : ''}`
+    : `${safeContent.slice(0, 110)}${safeContent.length > 110 ? '...' : ''}`;
 
   const shareText = `Check out this ${postTypeLabel} on Bopoi:\n"${shareHeadline}"\n\nRead & reply here:`;
 
@@ -188,7 +189,7 @@ export const SharePostModal: React.FC = () => {
                 <div className="min-w-0">
                   <span className="text-xs font-extrabold text-[#191525] dark:text-[#F4F2FA] inline-flex items-center gap-1 truncate max-w-full">
                     <span className="truncate">
-                      {sharingPost.isAnonymous ? 'Anonymous Student' : sharingPost.authorName}
+                      {sharingPost.isAnonymous ? 'Anonymous' : sharingPost.authorName}
                     </span>
                     <VerifiedCreatorBadge
                       isVerified={sharingPost.authorIsVerified}
@@ -198,7 +199,7 @@ export const SharePostModal: React.FC = () => {
                     />
                   </span>
                   <span className="text-[10px] text-[#706B7D] dark:text-[#9E97B3] block truncate">
-                    {sharingPost.authorCampus || 'Campus Feed'} · {sharingPost.createdAt}
+                    {sharingPost.category || 'Bopoi Feed'} · {sharingPost.createdAt}
                   </span>
                 </div>
               </div>

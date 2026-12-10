@@ -81,7 +81,7 @@ export const PostDetailView: React.FC = () => {
   const verifiedUsernameSet = useMemo(() => {
     const set = new Set<string>();
     for (const u of accounts || []) {
-      if (u.isVerified || u.isCreator) set.add(u.username.toLowerCase());
+      if ((u.isVerified || u.isCreator) && u.username) set.add(u.username.toLowerCase());
     }
     return set;
   }, [accounts]);
@@ -145,7 +145,8 @@ export const PostDetailView: React.FC = () => {
   const isOwnPost =
     Boolean(user.id && activePost.authorUserId === user.id) ||
     (!activePost.isAnonymous &&
-      activePost.authorUsername.toLowerCase() === (user.username || '').toLowerCase());
+      Boolean(user.username) &&
+      (activePost.authorUsername || '').toLowerCase() === (user.username || '').toLowerCase());
 
   const isVerified = Boolean(
     activePost.authorIsVerified ||
