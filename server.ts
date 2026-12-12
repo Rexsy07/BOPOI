@@ -19,6 +19,7 @@ import {
   handleFeedCandidates,
   handleRetentionTelemetry,
 } from './server/retentionHandlers.ts';
+import { handleAnonymousSignup } from './server/authHandlers.ts';
 import { fetchKlipyCatalog } from './server/klipy.ts';
 import { sanitizeSafeMediaUrl, sanitizeHexColor } from './src/utils/urlSanitizer.ts';
 
@@ -234,6 +235,13 @@ async function startServer() {
 
   // Start background Supabase Realtime Edge Listener for automatic post vectorization
   startSupabaseVectorEdgeSubscription();
+
+  // ==========================================================================
+  // 0. EMAIL-FREE ANONYMOUS ACCOUNT SIGNUP ENDPOINT
+  // ==========================================================================
+  app.post('/api/auth/signup', strictApiLimiter, (req, res) => {
+    void handleAnonymousSignup(req, res);
+  });
 
   // ==========================================================================
   // 1. VECTOR GENERATION & AI ENRICHMENT EDGE LISTENER ENDPOINT

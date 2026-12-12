@@ -4316,8 +4316,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       try {
-        let targetEmail = query.includes('@') ? query : found?.email || '';
+        let targetEmail = query.includes('@') ? query : (found?.email || '').trim().toLowerCase();
         let preloadedProfile: any = null;
+        let resolvedFromProfile = false;
 
         if (!targetEmail) {
           const { data: lookupRows } = await withAuthTimeout(
@@ -4330,15 +4331,16 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             preloadedProfile = lookupRow;
             if (lookupRow.email) {
               targetEmail = String(lookupRow.email).trim().toLowerCase();
+              resolvedFromProfile = true;
             }
           }
         }
 
         if (!targetEmail) {
-          targetEmail = `${query}@bopoi.edu.ng`;
+          targetEmail = `${query}@anon.bopoi.app`;
         }
 
-        const { data, error } = await withAuthTimeout(
+        let { data, error } = await withAuthTimeout(
           sb.auth.signInWithPassword({
             email: targetEmail,
             password,
@@ -4347,6 +4349,30 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           'Request timed out — please check your connection and try again.'
         );
 
+        // If profiles lookup was empty and user had a legacy @bopoi.edu.ng alias, try that once
+        if (
+          (error || !data?.user || !data?.session) &&
+          !query.includes('@') &&
+          !resolvedFromProfile &&
+          targetEmail === `${query}@anon.bopoi.app` &&
+          (error?.message || '').toLowerCase().includes('invalid login credentials')
+        ) {
+          const legacyEmail = `${query}@bopoi.edu.ng`;
+          const legacyRes = await withAuthTimeout(
+            sb.auth.signInWithPassword({
+              email: legacyEmail,
+              password,
+            }),
+            10000,
+            'Request timed out — please check your connection and try again.'
+          );
+          if (!legacyRes.error && legacyRes.data?.user && legacyRes.data?.session) {
+            data = legacyRes.data;
+            error = null;
+            targetEmail = legacyEmail;
+          }
+        }
+
         if (error || !data?.user || !data?.session) {
           pendingAuthTransitionRef.current = false;
           pendingAuthTransitionSinceRef.current = 0;
@@ -4354,10 +4380,10 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const friendlyError = rawErr.toLowerCase().includes('email not confirmed')
             ? 'Please confirm your email via the link sent to your inbox before logging in.'
             : rawErr.toLowerCase().includes('invalid login credentials')
-            ? 'Incorrect username/email or password. Please check and try again.'
+            ? 'Incorrect username or password. Please check and try again.'
             : rawErr.toLowerCase().includes('rate limit')
             ? 'Too many login attempts. Please wait a minute and try again.'
-            : rawErr || 'Invalid username/email or password.';
+            : rawErr || 'Invalid username or password.';
           return {
             success: false,
             error: friendlyError,
@@ -4577,7 +4603,15 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!params.password || params.password.length < 8) {
       return { success: false, error: 'Password must be at least 8 characters long.' };
     }
-    const cleanEmail = params.email.trim().toLowerCase() || `${cleanUsername}@bopoi.edu.ng`;
+    const rawEmail = (params.email || '').trim().toLowerCase();
+    const isEmailFreeSignup = !rawEmail;
+    if (!isEmailFreeSignup && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+      return {
+        success: false,
+        error: 'Please enter a valid email address or leave email blank.',
+      };
+    }
+    const cleanEmail = rawEmail || `${cleanUsername}@anon.bopoi.app`;
     const fallbackId =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
@@ -4587,7 +4621,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: fallbackId,
       username: cleanUsername,
       displayName: params.displayName.trim(),
-      email: cleanEmail,
+      email: rawEmail,
       avatarUrl: params.avatarUrl,
       bio: params.bio?.trim() || `Campus student at ${params.campus || 'Chrisland University'}`,
       linkActive: true,
@@ -4638,35 +4672,101 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         pendingAuthTransitionRef.current = true;
         pendingAuthTransitionSinceRef.current = Date.now();
-        const { data, error } = await withAuthTimeout(
-          sb.auth.signUp({
-            email: cleanEmail,
-            password: params.password,
-            options: {
-              data: {
+
+        let data: { user: any; session: any } | null = null;
+        let error: { message?: string } | null = null;
+        let handledByServerSignup = false;
+
+        // For email-free signups, prefer server-side admin provisioning so zero
+        // confirmation or bounce emails are ever sent and login works immediately.
+        if (
+          isEmailFreeSignup &&
+          typeof fetch !== 'undefined' &&
+          !isApiRouteUnavailable('/api/auth/signup')
+        ) {
+          try {
+            const apiRes = await fetch('/api/auth/signup', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                displayName: params.displayName.trim(),
                 username: cleanUsername,
-                display_name: params.displayName.trim(),
-                avatar_url: params.avatarUrl,
+                password: params.password,
                 campus: params.campus || 'Chrisland University',
                 bio: newAccount.bio,
-                onboarding_completed: false,
+                avatarUrl: params.avatarUrl,
+              }),
+            });
+            markApiRouteUnavailable('/api/auth/signup', apiRes.status);
+            const contentType = apiRes.headers.get('content-type') || '';
+            if (contentType.includes('application/json')) {
+              const json = await apiRes.json();
+              if (apiRes.ok && json?.ok && json?.authEmail) {
+                handledByServerSignup = true;
+                const signInRes = await withAuthTimeout(
+                  sb.auth.signInWithPassword({
+                    email: String(json.authEmail),
+                    password: params.password,
+                  }),
+                  15000,
+                  'Request timed out — please check your connection and try again.'
+                );
+                data = signInRes.data;
+                error = signInRes.error;
+              } else if (!json?.fallbackToClient && apiRes.status >= 400 && apiRes.status < 500) {
+                pendingAuthTransitionRef.current = false;
+                pendingAuthTransitionSinceRef.current = 0;
+                return {
+                  success: false,
+                  error:
+                    typeof json?.error === 'string' && json.error
+                      ? json.error
+                      : 'Unable to create account. Please check your details.',
+                };
+              }
+            }
+          } catch {
+            // Fall back cleanly to client Supabase Auth below
+          }
+        }
+
+        if (!handledByServerSignup) {
+          const signUpRes = await withAuthTimeout(
+            sb.auth.signUp({
+              email: cleanEmail,
+              password: params.password,
+              options: {
+                data: {
+                  username: cleanUsername,
+                  display_name: params.displayName.trim(),
+                  avatar_url: params.avatarUrl,
+                  campus: params.campus || 'Chrisland University',
+                  bio: newAccount.bio,
+                  onboarding_completed: false,
+                  email_optional: isEmailFreeSignup,
+                },
               },
-            },
-          }),
-          15000,
-          'Request timed out — please check your connection and try again.'
-        );
+            }),
+            15000,
+            'Request timed out — please check your connection and try again.'
+          );
+          data = signUpRes.data;
+          error = signUpRes.error;
+        }
 
         if (error) {
           pendingAuthTransitionRef.current = false;
           pendingAuthTransitionSinceRef.current = 0;
           const msg = error.message || '';
-          const friendly = msg.toLowerCase().includes('rate limit') ||
+          const friendly =
+            msg.toLowerCase().includes('rate limit') ||
             msg.toLowerCase().includes('email rate')
-            ? 'Signup email limit reached on Supabase right now. Wait a few minutes or disable Email Confirmation in Supabase Auth settings.'
-            : msg.toLowerCase().includes('already registered')
-            ? 'An account with this email already exists. Try logging in instead.'
-            : msg || 'Unable to register account. Please check your details.';
+              ? 'Too many signups right now. Please wait a minute or add an optional email and try again.'
+              : msg.toLowerCase().includes('already registered')
+              ? isEmailFreeSignup
+                ? `@${cleanUsername} is already taken. Please choose another username.`
+                : 'An account with this email already exists. Try logging in instead.'
+              : msg || 'Unable to register account. Please check your details.';
           return {
             success: false,
             error: friendly,
@@ -4678,18 +4778,20 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           pendingAuthTransitionSinceRef.current = 0;
           return {
             success: false,
-            error: 'Signup did not return a user account. Please check your email and try again.',
+            error: 'Signup did not return a user account. Please try again.',
           };
         }
 
-        // If Supabase "Confirm email" is ON, signUp creates the user without an active session
+        // If Supabase "Confirm email" is ON and no service-role route auto-confirmed it:
         if (!data.session) {
           pendingAuthTransitionRef.current = false;
           pendingAuthTransitionSinceRef.current = 0;
           return {
             success: false,
-            requiresEmailConfirmation: true,
-            error: `Confirmation link sent to ${cleanEmail}. Verify your email first, then log in!`,
+            requiresEmailConfirmation: !isEmailFreeSignup,
+            error: isEmailFreeSignup
+              ? 'Email-free signup needs Confirm Email turned off in Supabase Auth (or SUPABASE_SERVICE_ROLE_KEY set on the server). You can add an optional recovery email below to join right now.'
+              : `Confirmation link sent to ${cleanEmail}. Verify your email first, then log in!`,
           };
         }
 

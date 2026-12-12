@@ -15,6 +15,8 @@ import {
   Search,
   MapPin,
   MailCheck,
+  Mail,
+  ShieldCheck,
 } from 'lucide-react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
 import { UserProfile } from '../../types/index.ts';
@@ -66,6 +68,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
   const [showCampusPickerPage, setShowCampusPickerPage] = useState(false);
   const [campusSearchQuery, setCampusSearchQuery] = useState('');
   const [email, setEmail] = useState('');
+  const [showOptionalEmail, setShowOptionalEmail] = useState(false);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [agreeTerms, setAgreeTerms] = useState(true);
@@ -219,17 +222,22 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
       return;
     }
 
+    const optionalEmail = showOptionalEmail ? email.trim() : '';
+    if (optionalEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(optionalEmail)) {
+      showToast('Please enter a valid email address or remove optional email.', 'error');
+      return;
+    }
+
     setLoading(true);
     setSignupStage('verifying');
 
     try {
-      const cleanEmail = email.trim() || `${cleanUser}@bopoi.edu.ng`;
       const [res] = await Promise.all([
         registerAccount(
           {
             displayName: cleanName,
             username: cleanUser,
-            email: cleanEmail,
+            email: optionalEmail,
             password,
             campus: campus.trim(),
             avatarUrl: characterUri,
@@ -247,15 +255,15 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
         return;
       }
 
-      if (res.requiresEmailConfirmation) {
+      if (res.requiresEmailConfirmation && optionalEmail) {
         setLoading(false);
         setSignupStage('idle');
-        setLoginIdentifier(cleanEmail);
+        setLoginIdentifier(optionalEmail);
         setLoginPassword('');
         setLoginError(null);
         setLoginNotice(
           res.error ||
-            `We sent a confirmation link to ${cleanEmail}. Verify your email first, then log in below.`
+            `We sent a confirmation link to ${optionalEmail}. Verify your email first, then log in below.`
         );
         setAuthMode('login');
         showToast('Check your email to confirm your account before logging in.', 'info');
@@ -266,6 +274,9 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
         setLoading(false);
         setSignupStage('idle');
         const errText = res.error || 'Unable to create account. Please check your details.';
+        if (!optionalEmail && errText.toLowerCase().includes('optional recovery email')) {
+          setShowOptionalEmail(true);
+        }
         setSignupError(errText);
         showToast(errText, 'error');
         return;
@@ -569,10 +580,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
           <>
             <div>
               <h1 className="text-2xl font-black text-[#191525] dark:text-[#F4F2FA] tracking-tight">
-                Create your student account
+                Create your anonymous account
               </h1>
               <p className="text-xs sm:text-sm text-[#706B7D] dark:text-[#9E97B3] mt-1">
-                Design your 3D campus character and get your anonymous link in seconds
+                No email needed — pick a username, design your 3D character, and get your link in seconds
               </p>
             </div>
 
@@ -842,20 +853,56 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
                 </div>
               </div>
 
-              {/* Email */}
-              <div>
-                <label className="block text-xs font-bold text-[#191525] dark:text-[#F4F2FA] mb-1">
-                  Email
-                </label>
-                <input
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="student@campus.edu.ng"
-                  className="w-full px-4 py-3 rounded-xl border border-[#EAE6F0] dark:border-[#262036] text-base sm:text-sm text-[#191525] dark:text-[#F4F2FA] placeholder:text-[#706B7D] dark:placeholder:text-[#9E97B3] focus:outline-none focus:border-[#5420F5] focus:ring-2 focus:ring-[#5420F5]/10 transition-all bg-[#FAF9FC] dark:bg-[#171322]"
-                  required
-                />
-              </div>
+              {/* Privacy-First Optional Email Toggle */}
+              {!showOptionalEmail ? (
+                <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/70 dark:bg-emerald-950/25 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span className="text-xs font-bold text-emerald-900 dark:text-emerald-200 truncate">
+                      No email required to stay anonymous
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowOptionalEmail(true)}
+                    className="text-[11px] font-extrabold text-[#5420F5] dark:text-[#9B82FF] hover:underline shrink-0 cursor-pointer"
+                  >
+                    + Add recovery email
+                  </button>
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-[#EAE6F0] dark:border-[#262036] bg-[#FAF9FC] dark:bg-[#171322] p-3.5 space-y-2 animate-in fade-in duration-150">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-[#191525] dark:text-[#F4F2FA] flex items-center gap-1.5">
+                      <Mail className="w-3.5 h-3.5 text-[#5420F5] dark:text-[#9B82FF]" />
+                      <span>Recovery Email</span>
+                      <span className="text-[10px] font-semibold text-[#706B7D] dark:text-[#9E97B3]">
+                        (Optional)
+                      </span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowOptionalEmail(false);
+                        setEmail('');
+                      }}
+                      className="text-[11px] font-bold text-[#706B7D] dark:text-[#9E97B3] hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+                    >
+                      Skip email
+                    </button>
+                  </div>
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="Optional — leave blank to sign up with username only"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#EAE6F0] dark:border-[#262036] text-base sm:text-sm text-[#191525] dark:text-[#F4F2FA] placeholder:text-[#706B7D] dark:placeholder:text-[#9E97B3] focus:outline-none focus:border-[#5420F5] focus:ring-2 focus:ring-[#5420F5]/10 transition-all bg-white dark:bg-[#0E0C14]"
+                  />
+                  <p className="text-[11px] text-[#706B7D] dark:text-[#9E97B3]">
+                    Never shown publicly. Only needed if you want email recovery.
+                  </p>
+                </div>
+              )}
 
               {/* Password + Micro Strength Bar */}
               <div>
@@ -1026,14 +1073,14 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
                 Welcome back
               </h1>
               <p className="text-xs sm:text-sm text-[#706B7D] dark:text-[#9E97B3] mt-1">
-                Log in with your username or email to access your campus account
+                Log in with your username and password (or recovery email if you added one)
               </p>
             </div>
 
             <form onSubmit={handleLoginSubmit} className="space-y-3.5">
               <div>
                 <label className="block text-xs font-bold text-[#191525] dark:text-[#F4F2FA] mb-1">
-                  Username or Email
+                  Username
                 </label>
                 <input
                   type="text"
@@ -1043,7 +1090,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
                     setLoginIdentifier(e.target.value);
                     setLoginError(null);
                   }}
-                  placeholder="Enter your username or email"
+                  placeholder="Enter your username (or email)"
                   className="w-full px-4 py-3 rounded-xl border border-[#EAE6F0] dark:border-[#262036] text-base sm:text-sm text-[#191525] dark:text-[#F4F2FA] placeholder:text-[#706B7D] dark:placeholder:text-[#9E97B3] focus:outline-none focus:border-[#5420F5] focus:ring-2 focus:ring-[#5420F5]/10 transition-all bg-[#FAF9FC] dark:bg-[#171322] disabled:opacity-60"
                   required
                 />
