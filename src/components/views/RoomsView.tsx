@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
-import { CommunityRoom, RoomActiveMember } from '../../types/index.ts';
+import { CommunityRoom } from '../../types/index.ts';
 import { searchAndRankRooms } from '../../lib/supabase.ts';
 import { logClientWarn } from '../../lib/clientNetwork.ts';
 import {
@@ -18,32 +18,20 @@ import {
 import { BopoiIcon, RoomBadgeIcon } from '../brand/icons/index.ts';
 import { PersonaMaskIcon } from '../brand/masks/index.ts';
 
-type RoomsPrimaryTab = 'all' | 'live' | 'joined';
-
-interface TopicOption {
-  id: string;
-  label: string;
-  matchKey: string;
-}
-
-const TOPIC_OPTIONS: TopicOption[] = [
-  { id: 'campus', label: 'Campus Life', matchKey: 'Campus Life & Academics' },
-  { id: 'study', label: 'Study', matchKey: 'Study & Exam Survival' },
-  { id: 'hostel', label: 'Hostel & Food', matchKey: 'Hostel & Dorm (Food)' },
-  { id: 'coffee', label: 'Coffee & Chill', matchKey: 'Coffee & Chill' },
-  { id: 'midnight', label: 'Midnight Chat', matchKey: 'Midnight Chat / Late Night' },
-  { id: 'dating', label: 'Dating', matchKey: 'Dating & Romance' },
-  { id: 'tech', label: 'Tech', matchKey: 'Tech & Coding' },
-  { id: 'gaming', label: 'Gaming', matchKey: 'Gaming & Entertainment' },
-  { id: 'music', label: 'Music', matchKey: 'Music & Podcasts' },
-  { id: 'sports', label: 'Sports', matchKey: 'Campus Sports' },
-  { id: 'ideas', label: 'Ideas', matchKey: 'Ideas & Life Hacks' },
-  { id: 'trending', label: 'Trending', matchKey: 'Launch & Trending' },
-];
+import {
+  TOPIC_OPTIONS,
+  TopicOption,
+  RoomsPrimaryTab,
+  LIVE_CHAT_WINDOW_MS,
+  getFreshActiveMembers,
+  getLiveOnlineCount,
+  isRoomActiveNow,
+  getRoomMomentumScore,
+  roomMatchesTopic,
+  scopeRoomsForDirectory,
+} from '../../utils/roomVisibility.ts';
 
 const LAST_SEEN_STORAGE_KEY = 'bopoi_rooms_last_seen_v1';
-const LIVE_PRESENCE_WINDOW_MS = 2.5 * 60 * 1000;
-const LIVE_CHAT_WINDOW_MS = 15 * 60 * 1000;
 const TRENDING_MEMBER_THRESHOLD = 25;
 const HIGH_ACTIVITY_MEMBER_THRESHOLD = 8;
 
@@ -78,57 +66,6 @@ function saveLastSeenRoom(roomId: string, ts: number) {
   } catch (err) {
     logClientWarn('rooms_save_last_seen', err);
   }
-}
-
-function getFreshActiveMembers(room: CommunityRoom, nowMs: number): RoomActiveMember[] {
-  const members = room.activeMembers || [];
-  return members.filter((m) => nowMs - (m.lastSeenAt || 0) < LIVE_PRESENCE_WINDOW_MS);
-}
-
-function getLiveOnlineCount(room: CommunityRoom, nowMs: number): number {
-  const fresh = getFreshActiveMembers(room, nowMs);
-  if (fresh.length > 0) return fresh.length;
-  return Math.max(0, room.onlineCount ?? 0);
-}
-
-function isRoomActiveNow(room: CommunityRoom, nowMs: number): boolean {
-  if (getLiveOnlineCount(room, nowMs) > 0) return true;
-  const msgs = room.messages || [];
-  if (msgs.length === 0) return false;
-  const latestTs = msgs[msgs.length - 1]?.createdTimestamp || 0;
-  return latestTs > 0 && nowMs - latestTs < LIVE_CHAT_WINDOW_MS;
-}
-
-function getRoomMomentumScore(room: CommunityRoom, nowMs: number): number {
-  const liveCount = getLiveOnlineCount(room, nowMs);
-  const recentMsgBonus = (room.messages || []).some(
-    (m) => nowMs - (m.createdTimestamp || 0) < LIVE_CHAT_WINDOW_MS
-  )
-    ? 6
-    : 0;
-  return liveCount * 10 + recentMsgBonus + (room.messages?.length || 0);
-}
-
-function roomMatchesTopic(room: CommunityRoom, matchKey: string): boolean {
-  if (matchKey === 'All') return true;
-  const rc = (room.category || '').toLowerCase().trim();
-  const ac = matchKey.toLowerCase().trim();
-  if (rc === ac) return true;
-
-  return (
-    (ac.includes('campus life') && (rc.includes('campus') || rc.includes('academic'))) ||
-    (ac.includes('study') && rc.includes('study')) ||
-    (ac.includes('hostel') && (rc.includes('hostel') || rc.includes('food') || rc.includes('lifestyle'))) ||
-    (ac.includes('coffee') && (rc.includes('coffee') || rc.includes('chill'))) ||
-    (ac.includes('gaming') && (rc.includes('gaming') || rc.includes('entertainment'))) ||
-    (ac.includes('music') && (rc.includes('music') || rc.includes('podcast'))) ||
-    (ac.includes('tech') && (rc.includes('tech') || rc.includes('coding'))) ||
-    (ac.includes('sports') && (rc.includes('sports') || rc.includes('football'))) ||
-    (ac.includes('midnight') && (rc.includes('midnight') || rc.includes('confession'))) ||
-    (ac.includes('ideas') && (rc.includes('ideas') || rc.includes('hacks'))) ||
-    (ac.includes('dating') && (rc.includes('dating') || rc.includes('romance') || rc.includes('lifestyle'))) ||
-    (ac.includes('launch') && (rc.includes('launch') || rc.includes('trending')))
-  );
 }
 
 function filterRoomsByNameOrTopic(
@@ -337,17 +274,11 @@ export const RoomsView: React.FC = () => {
 
   const showActiveNow = primaryTab === 'all' && activeNowRooms.length > 0;
 
-  const activeNowIds = useMemo(
-    () => new Set(showActiveNow ? activeNowRooms.map((r) => r.id) : []),
-    [showActiveNow, activeNowRooms]
-  );
-
   const directoryRooms = useMemo(() => {
-    const scoped = rooms.filter((room) => {
-      if (showActiveNow && activeNowIds.has(room.id)) return false;
-      if (primaryTab === 'live' && !isRoomActiveNow(room, nowMs)) return false;
-      if (primaryTab === 'joined' && !room.isJoined) return false;
-      return roomMatchesTopic(room, activeTopicKey);
+    const scoped = scopeRoomsForDirectory(rooms, {
+      primaryTab,
+      activeTopicKey,
+      nowMs,
     });
 
     const searched = filterRoomsByNameOrTopic(scoped, searchQuery, preferredCategories);
@@ -361,8 +292,6 @@ export const RoomsView: React.FC = () => {
     });
   }, [
     rooms,
-    showActiveNow,
-    activeNowIds,
     primaryTab,
     activeTopicKey,
     searchQuery,
@@ -425,9 +354,9 @@ export const RoomsView: React.FC = () => {
     if (trimmedSearch) return `Results for "${trimmedSearch}"`;
     if (activeTopicKey !== 'All') return activeTopicLabel;
     if (primaryTab === 'live') return 'Active Now';
-    if (primaryTab === 'joined') return 'Joined';
-    return showActiveNow ? 'All Channels' : 'Channels';
-  }, [trimmedSearch, activeTopicKey, activeTopicLabel, primaryTab, showActiveNow]);
+    if (primaryTab === 'joined') return 'Joined Rooms';
+    return 'All Rooms';
+  }, [trimmedSearch, activeTopicKey, activeTopicLabel, primaryTab]);
 
   return (
     <div className="w-full flex flex-col bg-white dark:bg-[#0E0C14] text-[#191525] dark:text-[#F4F2FA] pb-14 overflow-x-clip">
@@ -771,63 +700,62 @@ export const RoomsView: React.FC = () => {
         )}
 
         {/* Room List Directory */}
-        {(directoryRooms.length > 0 || !showActiveNow) && (
-          <section aria-labelledby="rooms-directory-heading" className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-baseline gap-2 min-w-0">
-                <h2
-                  id="rooms-directory-heading"
-                  className="text-[13px] font-extrabold text-[#191525] dark:text-[#F4F2FA] truncate"
-                >
-                  {directoryHeading}
-                </h2>
-                <span className="text-xs font-semibold text-[#7A748A] dark:text-[#8E87A3] tabular-nums shrink-0">
-                  {directoryRooms.length}
-                </span>
-              </div>
-
-              {hasActiveFilter && (
-                <button
-                  type="button"
-                  onClick={resetFilters}
-                  className="text-xs font-semibold text-[#706B7D] dark:text-[#9E97B3] hover:text-[#191525] dark:hover:text-[#F4F2FA] cursor-pointer shrink-0 whitespace-nowrap"
-                >
-                  Reset
-                </button>
-              )}
+        <section aria-labelledby="rooms-directory-heading" className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-baseline gap-2 min-w-0">
+              <h2
+                id="rooms-directory-heading"
+                className="text-[13px] font-extrabold text-[#191525] dark:text-[#F4F2FA] truncate"
+              >
+                {directoryHeading}
+              </h2>
+              <span className="text-xs font-semibold text-[#7A748A] dark:text-[#8E87A3] tabular-nums shrink-0">
+                {directoryRooms.length}
+              </span>
             </div>
 
-            {directoryRooms.length === 0 ? (
-              <div className="px-6 py-12 rounded-2xl bg-[#F5F4F8] dark:bg-[#161320] text-center flex flex-col items-center justify-center space-y-3">
-                <MessagesSquare className="w-5 h-5 text-[#706B7D] dark:text-[#9E97B3]" />
-                <div className="space-y-1 max-w-xs mx-auto">
-                  <h3 className="text-sm font-bold text-[#191525] dark:text-[#F4F2FA]">
-                    {primaryTab === 'joined' && !searchQuery
-                      ? 'No joined rooms yet'
-                      : primaryTab === 'live' && !searchQuery
-                      ? 'No rooms active right now'
-                      : 'No matching rooms'}
-                  </h3>
-                  <p className="text-xs text-[#706B7D] dark:text-[#9E97B3] leading-relaxed">
-                    {searchQuery
-                      ? `Nothing matched "${searchQuery}".`
-                      : primaryTab === 'joined'
-                      ? 'Join a room to pin it here.'
-                      : primaryTab === 'live'
-                      ? 'Rooms appear here when someone is inside or chatting now.'
-                      : 'Try another category or start a new room.'}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                  {hasActiveFilter && (
-                    <button
-                      type="button"
-                      onClick={resetFilters}
-                      className="min-h-[44px] sm:min-h-[34px] px-4 py-1.5 bg-white dark:bg-[#0E0C14] text-[#191525] dark:text-[#F4F2FA] text-xs font-bold rounded-full cursor-pointer"
-                    >
-                      Show all
-                    </button>
-                  )}
+            {hasActiveFilter && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="text-xs font-semibold text-[#706B7D] dark:text-[#9E97B3] hover:text-[#191525] dark:hover:text-[#F4F2FA] cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                Reset
+              </button>
+            )}
+          </div>
+
+          {directoryRooms.length === 0 ? (
+            <div className="px-6 py-12 rounded-2xl bg-[#F5F4F8] dark:bg-[#161320] text-center flex flex-col items-center justify-center space-y-3">
+              <MessagesSquare className="w-5 h-5 text-[#706B7D] dark:text-[#9E97B3]" />
+              <div className="space-y-1 max-w-xs mx-auto">
+                <h3 className="text-sm font-bold text-[#191525] dark:text-[#F4F2FA]">
+                  {primaryTab === 'joined' && !searchQuery
+                    ? 'You haven’t joined any rooms yet'
+                    : primaryTab === 'live' && !searchQuery
+                    ? 'No rooms active right now'
+                    : 'No matching rooms'}
+                </h3>
+                <p className="text-xs text-[#706B7D] dark:text-[#9E97B3] leading-relaxed">
+                  {searchQuery
+                    ? `Nothing matched "${searchQuery}".`
+                    : primaryTab === 'joined'
+                    ? 'Available rooms appear under All. Tap Join on any room to pin it here.'
+                    : primaryTab === 'live'
+                    ? 'Active shows rooms with members currently inside or chatting within the last 15 minutes. Browse All to see every available room.'
+                    : 'Try another category or start a new room.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {hasActiveFilter && (
+                  <button
+                    type="button"
+                    onClick={resetFilters}
+                    className="min-h-[44px] sm:min-h-[34px] px-4 py-1.5 bg-white dark:bg-[#0E0C14] text-[#191525] dark:text-[#F4F2FA] text-xs font-bold rounded-full cursor-pointer"
+                  >
+                    Show all rooms
+                  </button>
+                )}
                   <button
                     type="button"
                     onClick={
@@ -988,7 +916,6 @@ export const RoomsView: React.FC = () => {
               </div>
             )}
           </section>
-        )}
       </div>
     </div>
   );

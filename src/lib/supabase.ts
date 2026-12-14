@@ -621,6 +621,60 @@ export function markAdminDeletedRoom(roomId: string): void {
   addToStringSet(ADMIN_DELETED_ROOMS_KEY, [roomId]);
 }
 
+export function unmarkAdminDeletedRoom(roomId: string): void {
+  removeFromStringSet(ADMIN_DELETED_ROOMS_KEY, [roomId]);
+}
+
+export async function ensureRoomMembershipInSupabase(
+  roomId: string,
+  shouldJoin: boolean,
+  fallbackUserId?: string
+): Promise<{ ok: boolean; error?: unknown }> {
+  if (!supabase || !/^[0-9a-f-]{36}$/i.test(roomId)) {
+    return { ok: false, error: new Error('Supabase client or room ID unavailable') };
+  }
+  const sb = supabase;
+  try {
+    const session = await getCoalescedSession();
+    const uid =
+      session?.user?.id && /^[0-9a-f-]{36}$/i.test(session.user.id)
+        ? session.user.id
+        : fallbackUserId && /^[0-9a-f-]{36}$/i.test(fallbackUserId)
+        ? fallbackUserId
+        : '';
+    if (!uid) {
+      return { ok: false, error: new Error('Authenticated user ID unavailable for room membership') };
+    }
+
+    if (shouldJoin) {
+      const { error } = await sb
+        .from('room_memberships')
+        .upsert(
+          { room_id: roomId, user_id: uid },
+          { onConflict: 'room_id,user_id', ignoreDuplicates: true }
+        );
+      if (error) {
+        logSupabaseWarn('ensure_room_membership_join', error, { roomId });
+        return { ok: false, error };
+      }
+      return { ok: true };
+    }
+
+    const { error } = await sb
+      .from('room_memberships')
+      .delete()
+      .match({ room_id: roomId, user_id: uid });
+    if (error) {
+      logSupabaseWarn('ensure_room_membership_leave', error, { roomId });
+      return { ok: false, error };
+    }
+    return { ok: true };
+  } catch (err) {
+    logSupabaseWarn('ensure_room_membership_exception', err, { roomId, shouldJoin });
+    return { ok: false, error: err };
+  }
+}
+
 export function markAdminDeletedRoomMessage(messageId: string): void {
   addToStringSet(ADMIN_DELETED_ROOM_MSGS_KEY, [messageId]);
   removeLocalRoomMessageBackup(messageId);
@@ -1342,7 +1396,7 @@ export async function fetchSupabaseRooms(currentUserId?: string): Promise<Commun
   if (!supabase) return null;
   const sb = supabase;
   try {
-    const runRoomsQuery = (roomColumns: string) =>
+    const runFullRoomsQuery = (roomColumns: string) =>
       sb
         .from('community_rooms')
         .select(
@@ -1361,12 +1415,51 @@ export async function fetchSupabaseRooms(currentUserId?: string): Promise<Commun
         .limit(500, { referencedTable: 'room_memberships' })
         .limit(200, { referencedTable: 'room_presence' });
 
-    const { data: roomRows, error } = await runSupabaseRead('fetch_community_rooms', async () => {
-      const res = await runRoomsQuery(COMMUNITY_ROOM_EXTENDED_COLUMNS);
-      if (res.error && isMissingColumnError(res.error)) {
-        return runRoomsQuery(COMMUNITY_ROOM_CORE_COLUMNS);
+    const runCoreRoomsQuery = () =>
+      sb
+        .from('community_rooms')
+        .select(
+          `
+          ${COMMUNITY_ROOM_CORE_COLUMNS},
+          room_messages (${ROOM_MESSAGE_COLUMNS}),
+          room_memberships (user_id)
+        `
+        )
+        .order('created_at', { ascending: false })
+        .order('created_at', { referencedTable: 'room_messages', ascending: false })
+        .limit(80)
+        .limit(80, { referencedTable: 'room_messages' })
+        .limit(500, { referencedTable: 'room_memberships' });
+
+    const runMinimalRoomsQuery = () =>
+      sb
+        .from('community_rooms')
+        .select(
+          'id, name, description, category, members_count, online_count, icon_emoji, icon_bg, creator_user_id, creator_name, creator_alias, is_custom_room, is_anonymous_only, tags, created_at'
+        )
+        .order('created_at', { ascending: false })
+        .limit(80);
+
+    const { data: roomRows, error } = await runSupabaseRead<any[]>('fetch_community_rooms', async () => {
+      const fullExtended = await runFullRoomsQuery(COMMUNITY_ROOM_EXTENDED_COLUMNS);
+      if (!fullExtended.error) {
+        return { data: (fullExtended.data as any[] | null) ?? null, error: null };
       }
-      return res;
+
+      if (isMissingColumnError(fullExtended.error)) {
+        const fullCore = await runFullRoomsQuery(COMMUNITY_ROOM_CORE_COLUMNS);
+        if (!fullCore.error) {
+          return { data: (fullCore.data as any[] | null) ?? null, error: null };
+        }
+      }
+
+      const coreWithMsgs = await runCoreRoomsQuery();
+      if (!coreWithMsgs.error) {
+        return { data: (coreWithMsgs.data as any[] | null) ?? null, error: null };
+      }
+
+      const minimal = await runMinimalRoomsQuery();
+      return { data: (minimal.data as any[] | null) ?? null, error: minimal.error };
     });
 
     if (error || !roomRows) return null;
@@ -1484,7 +1577,10 @@ export async function fetchSupabaseRooms(currentUserId?: string): Promise<Commun
           if (m?.author_user_id) uniqueMemberIds.add(String(m.author_user_id));
         });
 
-        const exactMembersCount = Math.max(1, uniqueMemberIds.size);
+        const hasMembershipsRelation = Array.isArray(row.room_memberships);
+        const exactMembersCount = hasMembershipsRelation
+          ? Math.max(1, uniqueMemberIds.size)
+          : Math.max(1, uniqueMemberIds.size, Number(row.members_count || 0));
 
         const ACTIVE_PRESENCE_WINDOW_MS = 2.5 * 60 * 1000;
         const activeOnlineMap = new Map<string, number>();

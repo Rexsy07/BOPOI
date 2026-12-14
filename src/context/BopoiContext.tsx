@@ -82,6 +82,8 @@ import {
   uploadRoomIconToSupabaseStorage,
   persistRoomIconToDatabase,
   markAdminDeletedRoom,
+  unmarkAdminDeletedRoom,
+  ensureRoomMembershipInSupabase,
   markAdminDeletedRoomMessage,
   saveAdminPostOverride,
   markAdminDeletedPost,
@@ -283,8 +285,10 @@ function areRoomsEqualFast(a: CommunityRoom[], b: CommunityRoom[]): boolean {
       ra.category !== rb.category ||
       ra.iconEmoji !== rb.iconEmoji ||
       ra.iconBg !== rb.iconBg ||
-      ra.membersCount !== rb.membersCount ||
-      ra.onlineCount !== rb.onlineCount ||
+      (Number.isFinite(ra.membersCount) ? ra.membersCount : 0) !==
+        (Number.isFinite(rb.membersCount) ? rb.membersCount : 0) ||
+      (Number.isFinite(ra.onlineCount) ? ra.onlineCount : 0) !==
+        (Number.isFinite(rb.onlineCount) ? rb.onlineCount : 0) ||
       (ra.activeMembers?.length || 0) !== (rb.activeMembers?.length || 0) ||
       (ra.activeMembers?.[0]?.userId || '') !== (rb.activeMembers?.[0]?.userId || '') ||
       ra.isJoined !== rb.isJoined ||
@@ -2639,22 +2643,21 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  // Debounced sync to localStorage & immediate React Query cache update
+  // Debounced sync to localStorage (never call queryClient.setQueryData from useEffect on active query keys,
+  // which causes a React 19 useSyncExternalStore updateStoreInstance -> forceStoreRerender infinite loop)
   useEffect(() => {
-    queryClient.setQueryData(['bopoi', 'socialPosts'], socialPosts);
     const timer = setTimeout(() => {
       safeWriteJson('bopoi_social_posts', socialPosts, { trimArrayMax: 80 });
     }, 400);
     return () => clearTimeout(timer);
-  }, [socialPosts, queryClient]);
+  }, [socialPosts]);
 
   useEffect(() => {
-    queryClient.setQueryData(['bopoi', 'rooms'], rooms);
     const timer = setTimeout(() => {
       safeWriteJson('bopoi_rooms', rooms, { trimArrayMax: 50 });
     }, 400);
     return () => clearTimeout(timer);
-  }, [rooms, queryClient]);
+  }, [rooms]);
 
   // TanStack Query real-time synchronization (calm intervals; Realtime pushes live updates)
   const { data: queriedPosts } = useQuery({
@@ -3235,13 +3238,11 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     safeWriteJson('bopoi_messages', allMessages, { trimArrayMax: 150 });
-    queryClient.setQueryData(['bopoi', 'messages'], allMessages);
-  }, [allMessages, queryClient]);
+  }, [allMessages]);
 
   useEffect(() => {
     safeWriteJson('bopoi_answers', answers);
-    queryClient.setQueryData(['bopoi', 'answers'], answers);
-  }, [answers, queryClient]);
+  }, [answers]);
 
   useEffect(() => {
     safeWriteJson('bopoi_safety', safetySettings);
@@ -4811,6 +4812,10 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         if (activation.joinedRoomIds.length > 0) {
           const joinedSet = new Set(activation.joinedRoomIds);
+          const activationUserKey = targetUserId || cleanUsername || 'guest';
+          activation.joinedRoomIds.forEach((rid) => {
+            saveLocalRoomMembership(activationUserKey, rid, true);
+          });
           setRooms((prev) =>
             prev.map((r) => (joinedSet.has(r.id) ? { ...r, isJoined: true } : r))
           );
@@ -5625,11 +5630,13 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : undefined,
       onConfirm: () => {
         const userKey = user.id || user.username || 'guest';
+        const latestRoom = roomsRef.current.find((r) => r.id === roomId) || targetRoom;
+        const nextState = !Boolean(latestRoom?.isJoined);
+        saveLocalRoomMembership(userKey, roomId, nextState);
+
         setRooms((prev) =>
           prev.map((room) => {
             if (room.id !== roomId) return room;
-            const nextState = !room.isJoined;
-            saveLocalRoomMembership(userKey, roomId, nextState);
             const alreadyCountedAsMember =
               Boolean(user.id) &&
               (room.creatorUserId === user.id || Boolean(room.assignedPersonas?.[user.id]));
@@ -5639,10 +5646,6 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 : room.membersCount + 1
               : Math.max(1, room.membersCount - 1);
 
-            showToast(
-              nextState ? `Joined #${room.name}!` : `Left #${room.name}`,
-              nextState ? 'success' : 'info'
-            );
             return {
               ...room,
               isJoined: nextState,
@@ -5650,11 +5653,23 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             };
           })
         );
+
+        showToast(
+          nextState ? `Joined #${latestRoom?.name || roomName}!` : `Left #${latestRoom?.name || roomName}`,
+          nextState ? 'success' : 'info'
+        );
+
         if (supabase && /^[0-9a-f-]{36}$/i.test(roomId)) {
           trackSupabaseMutation(
-            'toggle_join_room',
-            supabase.rpc('toggle_join_room', { p_room_id: roomId })
+            nextState ? 'join_room' : 'leave_room',
+            ensureRoomMembershipInSupabase(roomId, nextState, user.id)
           );
+          if (nextState) {
+            trackSupabaseMutation(
+              'join_room_heartbeat',
+              supabase.rpc('room_presence_heartbeat', { p_room_id: roomId })
+            );
+          }
         }
       },
     });
@@ -6383,12 +6398,21 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setActiveView('rooms');
         }
         if (supabase && /^[0-9a-f-]{36}$/i.test(roomId)) {
+          const sb = supabase;
           trackSupabaseMutation(
             'delete_community_room',
-            supabase
-              .from('community_rooms')
-              .delete()
-              .eq('id', roomId)
+            (async () => {
+              const { error } = await sb
+                .from('community_rooms')
+                .delete()
+                .eq('id', roomId);
+              if (error) {
+                unmarkAdminDeletedRoom(roomId);
+                queryClient.invalidateQueries({ queryKey: ['bopoi', 'rooms'], refetchType: 'active' });
+                showToast(`Could not delete #${roomLabel}. Please try again.`, 'error');
+              }
+              return { error };
+            })()
           );
         }
         if (isAdminUnlockedRef.current) {
@@ -6794,11 +6818,15 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
     setActiveViewState('room-detail');
 
+    if (!targetRoom && isSupabaseConfigured) {
+      queryClient.invalidateQueries({ queryKey: ['bopoi', 'rooms'], refetchType: 'active' });
+    }
+
     if (supabase && /^[0-9a-f-]{36}$/i.test(roomId)) {
       if (!wasJoined) {
         trackSupabaseMutation(
           'enter_room_join',
-          supabase.rpc('toggle_join_room', { p_room_id: roomId })
+          ensureRoomMembershipInSupabase(roomId, true, user.id)
         );
       }
       trackSupabaseMutation(
@@ -6833,6 +6861,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
     const targetRoom = rooms.find((r) => r.id === roomId);
+    if (!targetRoom && isSupabaseConfigured) {
+      queryClient.invalidateQueries({ queryKey: ['bopoi', 'rooms'], refetchType: 'active' });
+    }
     const userKey = user.id || user.username || 'guest';
     const localMemberships = getLocalRoomMemberships(userKey);
     const isAlreadyMember =

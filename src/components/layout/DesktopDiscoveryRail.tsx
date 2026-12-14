@@ -70,7 +70,7 @@ export const DesktopDiscoveryRail: React.FC = () => {
           ((a.onlineCount || 1) * 2 + aRecent * 4)
         );
       })
-      .slice(0, 3);
+      .slice(0, 5);
   }, [rooms]);
 
   const suggestedStudents = useMemo(() => {

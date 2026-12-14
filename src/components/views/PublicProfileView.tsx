@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
 import { logClientWarn } from '../../lib/clientNetwork.ts';
+import { getStudentProfileRooms } from '../../utils/roomVisibility.ts';
 import {
   ChevronLeft,
   Share2,
@@ -126,15 +127,15 @@ export const PublicProfileView: React.FC = () => {
       (a.authorUsername || '').toLowerCase() === profileUsernameLower
   );
 
-  const studentRooms = rooms.filter(
-    (r) =>
-      (profileNameLower && (r.creatorName || '').toLowerCase() === profileNameLower) ||
-      r.messages?.some(
-        (m) =>
-          !m.isAnonymous &&
-          ((profileUsernameLower && (m.authorUsername || '').toLowerCase() === profileUsernameLower) ||
-            (profileNameLower && (m.authorName || '').toLowerCase() === profileNameLower))
-      )
+  const studentRooms = useMemo(
+    () =>
+      getStudentProfileRooms(rooms, {
+        profileId: profile.id,
+        profileUsername: profile.username,
+        profileName,
+        isMe,
+      }),
+    [rooms, profile.id, profile.username, profileName, isMe]
   );
 
   const handleToggleFollow = () => {
@@ -594,16 +595,25 @@ export const PublicProfileView: React.FC = () => {
 
       {activeTab === 'rooms' && (
         studentRooms.length === 0 ? (
-          <div className="px-6 py-14 text-center space-y-2.5 border-b border-[#EAE6F0] dark:border-[#262036]">
+          <div className="px-6 py-14 text-center space-y-3 border-b border-[#EAE6F0] dark:border-[#262036]">
             <div className="w-12 h-12 rounded-2xl bg-[#FAF9FC] dark:bg-[#171322] border border-[#EAE6F0] dark:border-[#262036] flex items-center justify-center mx-auto p-1.5">
               <CreateRoomIcon size={32} />
             </div>
             <p className="text-sm font-black text-[#191525] dark:text-[#F4F2FA]">
-              No public rooms joined by {profileName} yet
+              {isMe
+                ? "You haven't joined or created any rooms yet"
+                : `No public rooms from ${profileName} yet`}
             </p>
             <p className="text-xs text-[#706B7D] dark:text-[#9E97B3] max-w-xs mx-auto">
               Explore live campus rooms to join ongoing student conversations.
             </p>
+            <button
+              type="button"
+              onClick={() => setActiveView('rooms')}
+              className="mt-1 inline-flex items-center justify-center min-h-[40px] px-4 py-1.5 rounded-full bg-[#191525] dark:bg-[#F4F2FA] text-white dark:text-[#191525] text-xs font-bold hover:opacity-90 transition-opacity cursor-pointer"
+            >
+              Browse All Rooms
+            </button>
           </div>
         ) : (
           <div className="divide-y divide-[#EAE6F0] dark:divide-[#262036] border-b border-[#EAE6F0] dark:border-[#262036]">
