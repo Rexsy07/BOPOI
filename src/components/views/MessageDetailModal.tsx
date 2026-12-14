@@ -88,9 +88,15 @@ export const MessageDetailModal: React.FC = () => {
     const nextLen = liveMessage?.comments?.length || 0;
     const isSameThread = prevMessageIdRef.current === (liveMessage?.id || null);
     if (isSameThread && nextLen > prevCommentsLenRef.current) {
-      setTimeout(() => {
-        threadBottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-      }, 60);
+      // Only scroll down if user is already near the bottom of the thread so
+      // reading/screenshotting the top question never gets yanked away.
+      const distFromBottom =
+        document.documentElement.scrollHeight - (window.scrollY + window.innerHeight);
+      if (distFromBottom < 220) {
+        setTimeout(() => {
+          threadBottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+        }, 60);
+      }
     }
     prevMessageIdRef.current = liveMessage?.id || null;
     prevCommentsLenRef.current = nextLen;
@@ -141,7 +147,7 @@ export const MessageDetailModal: React.FC = () => {
   };
 
   return (
-    <div className="w-full flex flex-col bg-white dark:bg-[#0E0C14] text-[#191525] dark:text-[#F4F2FA] select-none min-h-[calc(100dvh-110px)] lg:min-h-dvh">
+    <div className="w-full max-w-full overflow-x-clip overscroll-x-none touch-pan-y flex flex-col bg-white dark:bg-[#0E0C14] text-[#191525] dark:text-[#F4F2FA] select-none min-h-[calc(100dvh-110px)] lg:min-h-dvh">
       {/* 1. Sticky DM Thread Header */}
       <div className="sticky top-[52px] lg:top-0 z-20 bg-white/95 dark:bg-[#0E0C14]/95 backdrop-blur-md border-b border-[#EAE6F0] dark:border-[#262036] px-4 sm:px-5 h-[52px] flex items-center justify-between gap-2">
         <button
@@ -172,6 +178,8 @@ export const MessageDetailModal: React.FC = () => {
             <BopoiAnonymousAvatar
               size="sm"
               idPrefix={`detail-msg-${liveMessage.id}`}
+              animateIdle={false}
+              interactive={false}
             />
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-black text-[#191525] dark:text-[#F4F2FA] truncate">
@@ -213,7 +221,7 @@ export const MessageDetailModal: React.FC = () => {
 
         {/* Main Question Bubble */}
         <div className="bg-white dark:bg-[#171322] border border-[#EAE6F0] dark:border-[#262036] rounded-2xl p-4 shadow-xs">
-          <p className="text-[15px] font-bold text-[#191525] dark:text-[#F4F2FA] leading-relaxed break-words">
+          <p className="text-[15px] font-bold text-[#191525] dark:text-[#F4F2FA] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
             <MentionText text={liveMessage.text} />
           </p>
         </div>
@@ -230,7 +238,7 @@ export const MessageDetailModal: React.FC = () => {
                 ? 'Your Public Story Reply'
                 : 'Your Private Card Reply (Hidden from Profile)'}
             </span>
-            <p className="text-sm font-semibold text-[#191525] dark:text-[#F4F2FA] leading-relaxed break-words">
+            <p className="text-sm font-semibold text-[#191525] dark:text-[#F4F2FA] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
               <MentionText text={currentAnswer.answerText} />
             </p>
           </div>
@@ -291,13 +299,15 @@ export const MessageDetailModal: React.FC = () => {
                       <BopoiAnonymousAvatar
                         size="xs"
                         idPrefix={`detail-comment-${comm.id}`}
+                        animateIdle={false}
+                        interactive={false}
                       />
                     )}
                   </div>
                 )}
 
                 <div
-                  className={`max-w-[80%] sm:max-w-[74%] flex flex-col ${
+                  className={`max-w-[80%] sm:max-w-[74%] min-w-0 flex flex-col ${
                     isFromViewer ? 'items-end' : 'items-start'
                   }`}
                 >
@@ -330,7 +340,7 @@ export const MessageDetailModal: React.FC = () => {
 
                   {comm.text && (
                     <div
-                      className={`px-3.5 py-2.5 text-[13px] sm:text-sm leading-relaxed font-medium break-words ${
+                      className={`max-w-full px-3.5 py-2.5 text-[13px] sm:text-sm leading-relaxed font-medium whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${
                         isFromViewer
                           ? 'bg-[#5420F5] text-white rounded-2xl rounded-br-sm'
                           : 'bg-[#FAF9FC] dark:bg-[#171322] text-[#191525] dark:text-[#F4F2FA] border border-[#EAE6F0] dark:border-[#262036] rounded-2xl rounded-bl-sm'

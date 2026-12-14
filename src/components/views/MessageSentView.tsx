@@ -97,7 +97,7 @@ export const MessageSentView: React.FC = () => {
 
             {/* Sent message quote */}
             <div className="bg-white dark:bg-[#171322] border border-[#EAE6F0] dark:border-[#262036] rounded-xl p-3 shadow-2xs">
-              <p className="text-xs font-semibold text-[#191525] dark:text-[#F4F2FA] line-clamp-2 italic">
+              <p className="text-xs font-semibold text-[#191525] dark:text-[#F4F2FA] whitespace-pre-wrap break-words [overflow-wrap:anywhere] italic">
                 "{lastMessage.text}"
               </p>
             </div>

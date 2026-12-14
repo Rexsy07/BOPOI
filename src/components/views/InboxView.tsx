@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Copy,
   Check,
@@ -8,6 +8,7 @@ import {
   Send,
   ChevronRight,
   Layers,
+  ArrowUp,
 } from 'lucide-react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
 import { InboxFilter, AnonymousMessage } from '../../types/index.ts';
@@ -71,38 +72,96 @@ export const InboxView: React.FC = () => {
 
   const sourceList = isSentMode ? sentMessages : nonReportedReceived;
 
-  const filteredMessages = [...sourceList]
-    .filter((msg) => {
-      if (activeFilter === 'unread') {
-        const unreadConvo = getUnreadConvoCount(msg, 'recipient');
-        return !msg.isRead || unreadConvo > 0;
-      }
-      if (activeFilter === 'answered') {
-        return msg.isAnswered || Boolean(answers[msg.id]);
-      }
-      return true;
-    })
-    .sort((a, b) => {
-      const aUnreadConvo = getUnreadConvoCount(a, viewerRole);
-      const bUnreadConvo = getUnreadConvoCount(b, viewerRole);
-      if ((bUnreadConvo > 0 ? 1 : 0) !== (aUnreadConvo > 0 ? 1 : 0)) {
-        return (bUnreadConvo > 0 ? 1 : 0) - (aUnreadConvo > 0 ? 1 : 0);
-      }
+  const sortedFilteredMessages = useMemo(
+    () =>
+      [...sourceList]
+        .filter((msg) => {
+          if (activeFilter === 'unread') {
+            const unreadConvo = getUnreadConvoCount(msg, 'recipient');
+            return !msg.isRead || unreadConvo > 0;
+          }
+          if (activeFilter === 'answered') {
+            return msg.isAnswered || Boolean(answers[msg.id]);
+          }
+          return true;
+        })
+        .sort((a, b) => {
+          const aUnreadConvo = getUnreadConvoCount(a, viewerRole);
+          const bUnreadConvo = getUnreadConvoCount(b, viewerRole);
+          if ((bUnreadConvo > 0 ? 1 : 0) !== (aUnreadConvo > 0 ? 1 : 0)) {
+            return (bUnreadConvo > 0 ? 1 : 0) - (aUnreadConvo > 0 ? 1 : 0);
+          }
 
-      if (!isSentMode && (a.isRead ? 0 : 1) !== (b.isRead ? 0 : 1)) {
-        return (b.isRead ? 0 : 1) - (a.isRead ? 0 : 1);
-      }
+          if (!isSentMode && (a.isRead ? 0 : 1) !== (b.isRead ? 0 : 1)) {
+            return (b.isRead ? 0 : 1) - (a.isRead ? 0 : 1);
+          }
 
-      const aLatestReplyTs = Math.max(
-        a.createdTimestamp || 0,
-        ...(a.comments || []).map((c) => c.createdTimestamp || 0)
-      );
-      const bLatestReplyTs = Math.max(
-        b.createdTimestamp || 0,
-        ...(b.comments || []).map((c) => c.createdTimestamp || 0)
-      );
-      return bLatestReplyTs - aLatestReplyTs;
+          const aLatestReplyTs = Math.max(
+            a.createdTimestamp || 0,
+            ...(a.comments || []).map((c) => c.createdTimestamp || 0)
+          );
+          const bLatestReplyTs = Math.max(
+            b.createdTimestamp || 0,
+            ...(b.comments || []).map((c) => c.createdTimestamp || 0)
+          );
+          return bLatestReplyTs - aLatestReplyTs;
+        }),
+    [sourceList, activeFilter, viewerRole, isSentMode, answers, getUnreadConvoCount]
+  );
+
+  // Freeze visible card order while user is reading/screenshotting Inbox so newly received
+  // anonymous messages do not push existing cards down unexpectedly.
+  const [displayedIds, setDisplayedIds] = useState<string[]>(() =>
+    sortedFilteredMessages.map((m) => m.id)
+  );
+  const lastFilterRef = useRef<InboxFilter>(activeFilter);
+
+  useEffect(() => {
+    const incomingIds = sortedFilteredMessages.map((m) => m.id);
+    if (lastFilterRef.current !== activeFilter) {
+      lastFilterRef.current = activeFilter;
+      setDisplayedIds(incomingIds);
+      return;
+    }
+
+    setDisplayedIds((prev) => {
+      if (prev.length === 0) {
+        return incomingIds;
+      }
+      const validSet = new Set(incomingIds);
+      const stillPresent = prev.filter((id) => validSet.has(id));
+      // If all previously shown messages were removed/filtered out, reveal the latest list
+      if (stillPresent.length === 0) {
+        return incomingIds;
+      }
+      // Keep existing order steady even if unread/read flags change or new messages arrive
+      if (
+        stillPresent.length === prev.length &&
+        stillPresent.every((id, idx) => id === prev[idx])
+      ) {
+        return prev;
+      }
+      return stillPresent;
     });
+  }, [sortedFilteredMessages, activeFilter]);
+
+  const displayedIdSet = useMemo(() => new Set(displayedIds), [displayedIds]);
+  const pendingNewMessages = useMemo(
+    () => sortedFilteredMessages.filter((m) => !displayedIdSet.has(m.id)),
+    [sortedFilteredMessages, displayedIdSet]
+  );
+
+  const filteredMessages = useMemo(() => {
+    const byId = new Map(sortedFilteredMessages.map((m) => [m.id, m]));
+    return displayedIds
+      .map((id) => byId.get(id))
+      .filter((m): m is AnonymousMessage => Boolean(m));
+  }, [displayedIds, sortedFilteredMessages]);
+
+  const handleRevealNewMessages = () => {
+    setDisplayedIds(sortedFilteredMessages.map((m) => m.id));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const handleMessageClick = (msg: AnonymousMessage) => {
     if (!isSentMode) {
@@ -134,7 +193,7 @@ export const InboxView: React.FC = () => {
   };
 
   return (
-    <div className="w-full flex flex-col bg-white dark:bg-[#0E0C14] text-[#191525] dark:text-[#F4F2FA] select-none pb-12">
+    <div className="w-full max-w-full overflow-x-clip overscroll-x-none touch-pan-y [overflow-anchor:none] flex flex-col bg-white dark:bg-[#0E0C14] text-[#191525] dark:text-[#F4F2FA] select-none pb-12">
       {/* 1. Sticky Instagram DM Header + Underline Filter Tabs */}
       <div className="sticky top-[52px] lg:top-0 z-20 bg-white/95 dark:bg-[#0E0C14]/95 backdrop-blur-md border-b border-[#EAE6F0] dark:border-[#262036]">
         <div className="px-4 sm:px-5 pt-3.5 pb-2.5 flex items-center justify-between gap-3">
@@ -347,6 +406,8 @@ export const InboxView: React.FC = () => {
                       <BopoiAnonymousAvatar
                         size="sm"
                         idPrefix={`inbox-msg-${msg.id}`}
+                        animateIdle={false}
+                        interactive={false}
                       />
                     )}
                     {isUnreadRow && (
@@ -415,9 +476,9 @@ export const InboxView: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Message Body / Preview */}
+                    {/* Message Body */}
                     <p
-                      className={`text-[14px] leading-[1.45] line-clamp-2 break-words ${
+                      className={`text-[14px] leading-[1.45] whitespace-pre-wrap break-words [overflow-wrap:anywhere] ${
                         isUnreadRow
                           ? 'font-bold text-[#191525] dark:text-[#F4F2FA]'
                           : 'font-medium text-[#3B354D] dark:text-[#D5CEE8]'
@@ -428,8 +489,8 @@ export const InboxView: React.FC = () => {
 
                     {/* Latest DM Convo Snippet or Public Reply Preview */}
                     {lastConvo ? (
-                      <div className="flex items-center gap-1.5 text-xs text-[#706B7D] dark:text-[#9E97B3] truncate">
-                        <Lock className="w-3 h-3 text-[#5420F5] dark:text-[#8E6BFF] shrink-0" />
+                      <div className="flex items-start gap-1.5 min-w-0 text-xs text-[#706B7D] dark:text-[#9E97B3]">
+                        <Lock className="w-3 h-3 text-[#5420F5] dark:text-[#8E6BFF] shrink-0 mt-0.5" />
                         <span className="font-bold shrink-0">
                           {lastConvo.authorRole === 'recipient'
                             ? isSentMode
@@ -437,7 +498,7 @@ export const InboxView: React.FC = () => {
                               : 'You:'
                             : 'Sender:'}
                         </span>
-                        <span className="truncate">
+                        <span className="min-w-0 flex-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                           {lastConvo.mediaType === 'gif' && !lastConvo.text
                             ? 'Sent a GIF'
                             : lastConvo.mediaType === 'gif'
@@ -450,14 +511,14 @@ export const InboxView: React.FC = () => {
                         <span className="text-[11px] font-bold text-[#5420F5] dark:text-[#8E6BFF] block">
                           {isSentMode ? `@${msg.recipientUsername}'s Public Reply` : 'Your Story Reply'}
                         </span>
-                        <p className="text-[#191525] dark:text-[#F4F2FA] font-medium line-clamp-2 break-words">
+                        <p className="text-[#191525] dark:text-[#F4F2FA] font-medium whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                           <MentionText text={ans.answerText} />
                         </p>
                       </div>
                     ) : null}
 
                     {/* Compact DM Action Row */}
-                    <div className="pt-1 flex items-center justify-between gap-2 text-xs">
+                    <div className="pt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
@@ -504,6 +565,22 @@ export const InboxView: React.FC = () => {
             );
           })}
         </div>
+      )}
+
+      {/* Floating Non-Shifting Pill when new anonymous messages arrive while viewing Inbox */}
+      {pendingNewMessages.length > 0 && (
+        <button
+          type="button"
+          onClick={handleRevealNewMessages}
+          className="fixed top-[108px] lg:top-[56px] left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-full bg-[#5420F5] hover:bg-[#4314E2] text-white text-xs font-black shadow-xl transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
+        >
+          <ArrowUp className="w-3.5 h-3.5 stroke-[2.75]" />
+          <span>
+            {pendingNewMessages.length === 1
+              ? '1 new anonymous message · Tap to view'
+              : `${pendingNewMessages.length} new anonymous messages · Tap to view`}
+          </span>
+        </button>
       )}
 
       {/* Private 1-on-1 DM Convo Modal */}

@@ -347,14 +347,14 @@ const AppContent: React.FC = () => {
     <div
       className={`${
         isKeyboardOpen ? '' : 'min-h-dvh'
-      } flex flex-col bg-[#FAF9FC] dark:bg-[#09070D] text-[#191525] dark:text-[#F4F2FA] antialiased selection:bg-[#5420F5] selection:text-white ${
+      } w-full max-w-full overflow-x-clip overscroll-x-none flex flex-col bg-[#FAF9FC] dark:bg-[#09070D] text-[#191525] dark:text-[#F4F2FA] antialiased selection:bg-[#5420F5] selection:text-white ${
         !isStandaloneView && !isFullViewportChat && !isKeyboardOpen
           ? 'pb-[calc(58px+env(safe-area-inset-bottom))] lg:pb-0'
           : 'pb-0'
       }`}
     >
       {/* Toast Notification Container with Action Badges */}
-      <div className="fixed top-16 lg:top-4 right-4 z-50 flex flex-col items-end gap-2 pointer-events-none max-w-sm w-full px-4">
+      <div className="fixed top-16 lg:top-4 right-4 z-50 flex flex-col items-end gap-2 pointer-events-none max-w-[calc(100vw-2rem)] sm:max-w-sm">
         {toasts.map((t) => (
           <div
             key={t.id}

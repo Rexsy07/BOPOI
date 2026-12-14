@@ -127,7 +127,7 @@ export const AnswerStudioView: React.FC = () => {
   };
 
   return (
-    <div className="w-full bg-white dark:bg-[#0E0C14] text-[#191525] dark:text-[#F4F2FA] min-h-[calc(100dvh-112px)] lg:min-h-dvh">
+    <div className="w-full max-w-full overflow-x-clip overscroll-x-none touch-pan-y bg-white dark:bg-[#0E0C14] text-[#191525] dark:text-[#F4F2FA] min-h-[calc(100dvh-112px)] lg:min-h-dvh">
       {/* Sticky Studio Top Bar */}
       <div className="sticky top-[52px] lg:top-0 z-20 bg-white/95 dark:bg-[#0E0C14]/95 backdrop-blur-md border-b border-[#EAE6F0] dark:border-[#262036] px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
         <button
@@ -163,7 +163,7 @@ export const AnswerStudioView: React.FC = () => {
               <span className="text-[11px] font-bold text-[#706B7D] dark:text-[#9E97B3]">
                 Anonymous question
               </span>
-              <p className="text-base font-bold text-[#191525] dark:text-[#F4F2FA] mt-1 leading-snug break-words">
+              <p className="text-base font-bold text-[#191525] dark:text-[#F4F2FA] mt-1 leading-snug break-words [overflow-wrap:anywhere]">
                 {defaultQuestion}
               </p>
             </div>
