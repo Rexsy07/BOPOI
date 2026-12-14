@@ -41,6 +41,13 @@ import {
 } from '../utils/hashtags.ts';
 import { createMutationLockGuard } from '../utils/mutationLock.ts';
 import {
+  THEME_STORAGE_KEY,
+  resolveInitialTheme,
+  persistThemePreference,
+  getThemeColorHex,
+  type AppTheme,
+} from '../utils/themePreference.ts';
+import {
   generateDeterministicCharacter,
   serializeCharacterConfig,
   parseCharacterConfig,
@@ -748,36 +755,56 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     realtimeManager.reconnect();
   };
 
-  // Theme State (Crisp White light default vs Night Campus dark toggle)
-  const [theme, setThemeState] = useState<'light' | 'dark'>(() => {
-    try {
-      const saved = localStorage.getItem('bopoi_theme');
-      if (saved === 'dark' || saved === 'light') return saved;
-    } catch (err) {
-      logClientWarn('read_theme', err);
-    }
-    return 'light';
-  });
+  // Theme State (Night Campus dark default with Crisp White light toggle)
+  const [theme, setThemeState] = useState<AppTheme>(() =>
+    resolveInitialTheme(
+      typeof window !== 'undefined' ? window.localStorage : undefined,
+      (stage, err) => logClientWarn(stage, err)
+    )
+  );
 
   useEffect(() => {
     try {
-      localStorage.setItem('bopoi_theme', theme);
       if (theme === 'dark') {
         document.documentElement.classList.add('dark');
       } else {
         document.documentElement.classList.remove('dark');
       }
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) {
+        metaTheme.setAttribute('content', getThemeColorHex(theme));
+      }
     } catch (err) {
-      logClientWarn('persist_theme', err);
+      logClientWarn('apply_theme', err);
     }
   }, [theme]);
 
-  const setTheme = (next: 'light' | 'dark') => {
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== THEME_STORAGE_KEY) return;
+      if (event.newValue === 'light' || event.newValue === 'dark') {
+        setThemeState(event.newValue);
+      } else if (event.newValue === null) {
+        setThemeState('dark');
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, []);
+
+  const setTheme = (next: AppTheme) => {
+    persistThemePreference(
+      typeof window !== 'undefined' ? window.localStorage : undefined,
+      next,
+      (stage, err) => logClientWarn(stage, err)
+    );
     setThemeState(next);
   };
 
   const toggleTheme = () => {
-    setThemeState((prev) => (prev === 'dark' ? 'light' : 'dark'));
+    const next: AppTheme = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
   };
 
   // Global Search, Hashtag Filter & Legal Docs & Highlighted Comment state
