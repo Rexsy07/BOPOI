@@ -80,6 +80,7 @@ export const CreateContentModal: React.FC = () => {
   const contentTextareaRef = useRef<HTMLTextAreaElement>(null);
 
   const [publishStage, setPublishStage] = useState<'idle' | 'publishing' | 'confirmed'>('idle');
+  const submittingRef = useRef(false);
   const publishTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   useEffect(() => {
@@ -116,7 +117,7 @@ export const CreateContentModal: React.FC = () => {
   );
 
   const handleClose = () => {
-    if (publishStage === 'publishing') return;
+    if (submittingRef.current || publishStage === 'publishing') return;
     setIsCreateModalOpen(false);
     setSelectedType(null);
     setContent('');
@@ -132,6 +133,7 @@ export const CreateContentModal: React.FC = () => {
     setDraftQuotedPost(null);
     setPublishStage('idle');
     setIsSubmitting(false);
+    submittingRef.current = false;
   };
 
   // Pre-fill hashtag, post type, or quoted post when opened
@@ -255,7 +257,7 @@ export const CreateContentModal: React.FC = () => {
   };
 
   const submitPost = () => {
-    if (isSubmitting || publishStage !== 'idle') return;
+    if (submittingRef.current || isSubmitting || publishStage !== 'idle') return;
     if (selectedType === 'poll') {
       if (!title.trim()) {
         showToast('Please enter your poll question.', 'error');
@@ -271,6 +273,7 @@ export const CreateContentModal: React.FC = () => {
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     setPublishStage('publishing');
 
@@ -315,6 +318,7 @@ export const CreateContentModal: React.FC = () => {
       setPublishStage('confirmed');
 
       const innerTimer = setTimeout(() => {
+        submittingRef.current = false;
         setIsSubmitting(false);
         setPublishStage('idle');
         setIsCreateModalOpen(false);

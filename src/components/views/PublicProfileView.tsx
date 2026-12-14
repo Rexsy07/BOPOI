@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
+import { logClientWarn } from '../../lib/clientNetwork.ts';
 import {
   ChevronLeft,
   Share2,
@@ -147,7 +148,12 @@ export const PublicProfileView: React.FC = () => {
         title: `${profileName} on Bopoi`,
         text: `Check out ${profileName}'s profile on Bopoi!`,
         url,
-      }).catch(() => {});
+      }).catch((err) => {
+        if (!(err instanceof Error && err.name === 'AbortError')) {
+          logClientWarn('public_profile_share_sheet', err);
+          copyUserLink(profile.username);
+        }
+      });
     } else {
       copyUserLink(profile.username);
     }

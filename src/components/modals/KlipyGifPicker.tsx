@@ -2,6 +2,11 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { X, Search, Loader2, Film, RefreshCw, History, Flame, Clock } from 'lucide-react';
 import { KlipyGifItem } from '../../types/index.ts';
 import { sanitizeSafeMediaUrl } from '../../utils/urlSanitizer.ts';
+import {
+  isNavigatorOffline,
+  logClientWarn,
+  resilientFetch,
+} from '../../lib/clientNetwork.ts';
 
 interface KlipyGifPickerProps {
   isOpen: boolean;
@@ -51,7 +56,8 @@ function loadRecentSearches(customerId: string): string[] {
     return Array.isArray(parsed)
       ? parsed.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).slice(0, MAX_RECENT_SEARCHES)
       : [];
-  } catch {
+  } catch (err) {
+    logClientWarn('klipy_load_recent_searches', err);
     return [];
   }
 }
@@ -70,7 +76,8 @@ function loadMostUsedGifs(customerId: string): UsedGifEntry[] {
       )
       .sort((a, b) => (b.count - a.count) || (b.lastUsedAt - a.lastUsedAt))
       .slice(0, MAX_MOST_USED_GIFS);
-  } catch {
+  } catch (err) {
+    logClientWarn('klipy_load_most_used', err);
     return [];
   }
 }
@@ -88,7 +95,8 @@ function loadRecentGifs(customerId: string): KlipyGifItem[] {
           Boolean(gif && gif.id && (gif.url || gif.previewUrl))
       )
       .slice(0, MAX_RECENT_GIFS);
-  } catch {
+  } catch (err) {
+    logClientWarn('klipy_load_recent_gifs', err);
     return [];
   }
 }
@@ -120,6 +128,17 @@ export const KlipyGifPicker: React.FC<KlipyGifPickerProps> = ({
   );
   const [specialTab, setSpecialTab] = useState<'none' | 'recent' | 'most-used'>('none');
   const activeQueryRef = useRef('');
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const recentSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+      if (recentSearchTimerRef.current) {
+        clearTimeout(recentSearchTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setRecentSearches(loadRecentSearches(customerId));
@@ -138,8 +157,8 @@ export const KlipyGifPicker: React.FC<KlipyGifPickerProps> = ({
         ].slice(0, MAX_RECENT_SEARCHES);
         try {
           localStorage.setItem(getRecentStorageKey(customerId), JSON.stringify(next));
-        } catch {
-          // ignore
+        } catch (err) {
+          logClientWarn('klipy_save_recent_search', err);
         }
         return next;
       });
@@ -151,8 +170,8 @@ export const KlipyGifPicker: React.FC<KlipyGifPickerProps> = ({
     setRecentSearches([]);
     try {
       localStorage.removeItem(getRecentStorageKey(customerId));
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('klipy_clear_recent_searches', err);
     }
   };
 
@@ -173,8 +192,8 @@ export const KlipyGifPicker: React.FC<KlipyGifPickerProps> = ({
           .slice(0, MAX_MOST_USED_GIFS);
         try {
           localStorage.setItem(getMostUsedStorageKey(customerId), JSON.stringify(next));
-        } catch {
-          // ignore
+        } catch (err) {
+          logClientWarn('klipy_save_most_used', err);
         }
         return next;
       });
@@ -191,8 +210,8 @@ export const KlipyGifPicker: React.FC<KlipyGifPickerProps> = ({
         ].slice(0, MAX_RECENT_GIFS);
         try {
           localStorage.setItem(getRecentGifsStorageKey(customerId), JSON.stringify(next));
-        } catch {
-          // ignore
+        } catch (err) {
+          logClientWarn('klipy_save_recent_gif', err);
         }
         return next;
       });
@@ -204,8 +223,8 @@ export const KlipyGifPicker: React.FC<KlipyGifPickerProps> = ({
     setRecentGifs([]);
     try {
       localStorage.removeItem(getRecentGifsStorageKey(customerId));
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('klipy_clear_recent_gifs', err);
     }
   };
 
@@ -213,8 +232,8 @@ export const KlipyGifPicker: React.FC<KlipyGifPickerProps> = ({
     setMostUsedGifs([]);
     try {
       localStorage.removeItem(getMostUsedStorageKey(customerId));
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('klipy_clear_most_used', err);
     }
   };
 
@@ -244,6 +263,17 @@ export const KlipyGifPicker: React.FC<KlipyGifPickerProps> = ({
 
   const fetchGifs = useCallback(
     async (query: string, targetPage: number, append: boolean) => {
+      if (isNavigatorOffline()) {
+        setErrorMsg('You are offline. Reconnect to browse GIFs.');
+        if (!append) setItems([]);
+        setHasNext(false);
+        return;
+      }
+
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
       if (append) {
         setLoadingMore(true);
       } else {
@@ -265,21 +295,32 @@ export const KlipyGifPicker: React.FC<KlipyGifPickerProps> = ({
           ? `/api/gifs/search?${qs.toString()}`
           : `/api/gifs/trending?${qs.toString()}`;
 
-        const res = await fetch(endpoint, {
-          headers: { Accept: 'application/json' },
-        });
-        const contentType = res.headers.get('content-type') || '';
-        const json = contentType.includes('application/json')
-          ? await res.json().catch(() => null)
-          : await res.json().catch(() => null);
+        const res = await resilientFetch<{
+          ok?: boolean;
+          configured?: boolean;
+          error?: string;
+          items?: KlipyGifItem[];
+          hasNext?: boolean;
+        }>(
+          endpoint,
+          {
+            headers: { Accept: 'application/json' },
+            signal: controller.signal,
+          },
+          { timeoutMs: 10_000 }
+        );
 
+        if (controller.signal.aborted) return;
+
+        const json = res.data;
         if (!res.ok || !json?.ok) {
           setIsUnconfigured(json?.configured === false);
           setErrorMsg(
             json?.configured === false
               ? 'KLIPY API key is not configured on this deployment yet.'
-              : json?.error ||
-                  (!contentType.includes('application/json') && res.ok
+              : res.error ||
+                  json?.error ||
+                  (!res.contentType.includes('application/json') && res.status === 200
                     ? 'GIF API endpoint returned HTML instead of JSON. Redeploy API routes and set KLIPY_API_KEY.'
                     : 'Could not load GIFs right now.')
           );
@@ -299,19 +340,26 @@ export const KlipyGifPicker: React.FC<KlipyGifPickerProps> = ({
 
         // Save custom search once results settle and match current query
         if (!append && query.trim().length >= 2 && fetched.length > 0) {
-          setTimeout(() => {
+          if (recentSearchTimerRef.current) {
+            clearTimeout(recentSearchTimerRef.current);
+          }
+          recentSearchTimerRef.current = setTimeout(() => {
             if (activeQueryRef.current === query) {
               recordRecentSearch(query);
             }
           }, 700);
         }
-      } catch {
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        logClientWarn('klipy_fetch_gifs', err);
         setErrorMsg('Unable to reach the GIF service. Try again in a moment.');
         if (!append) setItems([]);
         setHasNext(false);
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
     [customerId, recordRecentSearch]
@@ -335,6 +383,7 @@ export const KlipyGifPicker: React.FC<KlipyGifPickerProps> = ({
 
   useEffect(() => {
     if (!isOpen) {
+      abortControllerRef.current?.abort();
       setSpecialTab('none');
       return;
     }

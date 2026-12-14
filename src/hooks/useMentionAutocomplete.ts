@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import { CreatorProfile, UserProfile } from '../types/index.ts';
 import type { MentionStudentCandidate } from '../components/comments/MentionAutocompleteDropdown.tsx';
+import { logClientWarn } from '../lib/clientNetwork.ts';
 
 export interface ActiveMentionMatch {
   query: string;
@@ -40,7 +41,8 @@ export function getRecentMentionUsernames(): string[] {
     return Array.isArray(parsed)
       ? parsed.map((u) => String(u).replace(/^@/, '').toLowerCase().trim()).filter(Boolean)
       : [];
-  } catch {
+  } catch (err) {
+    logClientWarn('mention_load_recent', err);
     return [];
   }
 }
@@ -52,8 +54,8 @@ export function recordRecentMention(username: string): void {
     const list = getRecentMentionUsernames();
     const updated = [clean, ...list.filter((u) => u !== clean)].slice(0, 12);
     localStorage.setItem(RECENT_MENTIONS_KEY, JSON.stringify(updated));
-  } catch {
-    // ignore storage quota errors
+  } catch (err) {
+    logClientWarn('mention_save_recent', err);
   }
 }
 
@@ -311,8 +313,8 @@ export function useMentionAutocomplete({
           node.focus();
           try {
             node.setSelectionRange(nextCaret, nextCaret);
-          } catch {
-            // ignore inputs without selectionRange support
+          } catch (err) {
+            logClientWarn('mention_set_selection_range', err);
           }
         }
       });

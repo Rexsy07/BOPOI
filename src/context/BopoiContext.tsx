@@ -39,6 +39,7 @@ import {
   mergePostHashtags,
   normalizeHashtag,
 } from '../utils/hashtags.ts';
+import { createMutationLockGuard } from '../utils/mutationLock.ts';
 import {
   generateDeterministicCharacter,
   serializeCharacterConfig,
@@ -103,6 +104,14 @@ import {
   markApiRouteUnavailable,
 } from '../lib/supabase.ts';
 import {
+  isMissingColumnError,
+  logSupabaseWarn,
+  SELF_PROFILE_COLUMNS,
+  SELF_PROFILE_CORE_COLUMNS,
+  trackSupabaseMutation,
+  USER_SAFETY_COLUMNS,
+} from '../lib/supabaseResilience.ts';
+import {
   stripSensitiveUserOverrideFields,
   sanitizeUserForLocalStorage,
 } from '../utils/urlSanitizer.ts';
@@ -121,6 +130,11 @@ import {
   safeWriteJson,
   safeWriteString,
 } from '../utils/safeStorage.ts';
+import {
+  isNavigatorOffline,
+  logClientWarn,
+  resilientFetch,
+} from '../lib/clientNetwork.ts';
 
 function withAuthTimeout<T>(
   promise: PromiseLike<T>,
@@ -342,7 +356,8 @@ function getLocalRoomMemberships(userKey: string): Record<string, boolean> {
   try {
     const raw = localStorage.getItem(`bopoi_room_memberships_${(userKey || 'guest').toLowerCase()}`);
     return raw ? JSON.parse(raw) : {};
-  } catch {
+  } catch (err) {
+    logClientWarn('read_room_memberships', err);
     return {};
   }
 }
@@ -353,8 +368,8 @@ function saveLocalRoomMembership(userKey: string, roomId: string, isJoined: bool
     const current = getLocalRoomMemberships(userKey);
     current[roomId] = isJoined;
     localStorage.setItem(key, JSON.stringify(current));
-  } catch {
-    // ignore
+  } catch (err) {
+    logClientWarn('save_room_membership', err);
   }
 }
 
@@ -738,8 +753,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const saved = localStorage.getItem('bopoi_theme');
       if (saved === 'dark' || saved === 'light') return saved;
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('read_theme', err);
     }
     return 'light';
   });
@@ -752,8 +767,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else {
         document.documentElement.classList.remove('dark');
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('persist_theme', err);
     }
   }, [theme]);
 
@@ -779,8 +794,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const params = new URLSearchParams(window.location.search);
         return params.get('comment');
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('parse_comment_param', err);
     }
     return null;
   });
@@ -890,7 +905,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (supabase && hasLoggedInUser) {
       supabase.auth
         .updateUser({ data: { default_login_view: view } })
-        .catch(() => {});
+        .catch((err) => logSupabaseWarn('update_default_login_view', err));
     }
     const labelMap: Record<StartupNavView, string> = {
       home: 'Home',
@@ -910,7 +925,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const cfg = parseCharacterConfig(user.avatarUrl, user.username);
       return cfg.moodId || cfg.eyesId || 'confident-smile';
-    } catch {
+    } catch (err) {
+      logClientWarn('read_character_mood', err);
       return 'confident-smile';
     }
   });
@@ -967,8 +983,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return savedAsk;
         }
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('parse_asking_recipient', err);
     }
     return null;
   });
@@ -1022,8 +1038,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return sanitizeActiveView(savedView, getSavedStartupNavView());
         }
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('parse_active_view', err);
     }
     return getSavedStartupNavView();
   });
@@ -1079,8 +1095,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const savedPost = safeReadJson<SocialPost | null>('bopoi_selected_post', null);
         if (savedPost && typeof savedPost === 'object' && 'id' in savedPost) return savedPost;
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('parse_selected_post', err);
     }
     return null;
   });
@@ -1106,8 +1122,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const saved = safeReadString('bopoi_selected_room');
         if (saved && saved !== 'detail') return saved;
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('parse_selected_room', err);
     }
     return null;
   });
@@ -1177,8 +1193,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             window.history.replaceState({ view: 'home' }, '', `${window.location.pathname}#home`);
           }
         }
-      } catch {
-        // ignore
+      } catch (err) {
+        logClientWarn('guard_admin_view_history', err);
       }
     }
   }, [activeView, isAdminUnlocked]);
@@ -1231,8 +1247,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ch.postMessage({ type: 'reports_updated', ts: Date.now() });
         ch.close();
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('broadcast_report_sync', err);
     }
   };
 
@@ -1263,22 +1279,22 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } else if (
       includeAdminTables &&
       typeof fetch !== 'undefined' &&
+      !isNavigatorOffline() &&
       !isApiRouteUnavailable('/api/reports')
     ) {
       try {
         const authHeaders = await getSupabaseAuthHeaders();
-        const resp = await fetch('/api/reports?isAdmin=true', {
-          headers: authHeaders,
-        });
+        const resp = await resilientFetch<any>(
+          '/api/reports?isAdmin=true',
+          { headers: authHeaders },
+          { timeoutMs: 10000 }
+        );
         markApiRouteUnavailable('/api/reports', resp.status);
-        if (resp.ok) {
-          const json = await resp.json();
-          if (Array.isArray(json?.reports) && json.reports.length > 0) {
-            setModerationReports((prev) => mergeModerationReports(json.reports, prev));
-          }
+        if (resp.ok && Array.isArray(resp.data?.reports) && resp.data.reports.length > 0) {
+          setModerationReports((prev) => mergeModerationReports(resp.data.reports, prev));
         }
-      } catch {
-        // ignore
+      } catch (err) {
+        logClientWarn('fetch_admin_reports_fallback', err);
       }
     }
 
@@ -1299,8 +1315,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         syncAdminTablesFromSupabase();
       };
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('listen_report_sync_channel', err);
     }
     return () => {
       if (ch) ch.close();
@@ -1355,8 +1371,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           lastRealtimeTokenRef.current = session.access_token;
           try {
             sb.realtime.setAuth(session.access_token);
-          } catch {
-            // ignore
+          } catch (err) {
+            logSupabaseWarn('realtime_set_auth', err);
           }
         }
 
@@ -1371,13 +1387,21 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const authUser = session.user;
         let profileRow: any = null;
         try {
-          const { data: profileRows } = await withAuthTimeout(
-            sb.from('profiles').select('*').eq('id', authUser.id).limit(1),
+          let profileRes: { data: Record<string, any>[] | null; error: any } = await withAuthTimeout(
+            sb.from('profiles').select(SELF_PROFILE_COLUMNS).eq('id', authUser.id).limit(1),
             10000,
             'Profile lookup timed out'
           );
-          profileRow = Array.isArray(profileRows) ? profileRows[0] ?? null : null;
-        } catch {
+          if (profileRes.error && isMissingColumnError(profileRes.error)) {
+            profileRes = await withAuthTimeout(
+              sb.from('profiles').select(SELF_PROFILE_CORE_COLUMNS).eq('id', authUser.id).limit(1),
+              10000,
+              'Profile lookup timed out'
+            );
+          }
+          profileRow = Array.isArray(profileRes.data) ? profileRes.data[0] ?? null : null;
+        } catch (err) {
+          logSupabaseWarn('session_profile_lookup', err);
           profileRow = null;
         }
 
@@ -1444,8 +1468,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         // Heal missing profile row cleanly when authenticated user exists without a profile row yet
         if (!profileRow) {
-          sb.from('profiles')
-            .upsert(
+          trackSupabaseMutation(
+            'heal_missing_profile',
+            sb.from('profiles').upsert(
               {
                 id: authUser.id,
                 username: loadedUser.username,
@@ -1460,7 +1485,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               },
               { onConflict: 'id' }
             )
-            .then(() => {}, () => {});
+          );
         }
 
         if (!isAuthTransitionLocked()) {
@@ -1483,7 +1508,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         try {
           const { data: safetyRows } = await sb
             .from('user_safety_settings')
-            .select('*')
+            .select(USER_SAFETY_COLUMNS)
             .eq('user_id', authUser.id)
             .limit(1);
           const safetyRow = Array.isArray(safetyRows) ? safetyRows[0] : null;
@@ -1496,11 +1521,11 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               allowPublicSharing: safetyRow.allow_public_sharing ?? true,
             });
           }
-        } catch {
-          // ignore non-fatal safety fetch error
+        } catch (err) {
+          logSupabaseWarn('load_safety_settings', err);
         }
-      } catch {
-        // Non-fatal session sync error
+      } catch (err) {
+        logSupabaseWarn('load_session_and_profile', err);
       }
     };
 
@@ -1511,8 +1536,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         lastRealtimeTokenRef.current = session.access_token;
         try {
           sb.realtime.setAuth(session.access_token);
-        } catch {
-          // ignore
+        } catch (err) {
+          logSupabaseWarn('auth_change_realtime_auth', err);
         }
       }
       if (event === 'SIGNED_OUT' || !session?.user) {
@@ -2019,11 +2044,15 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (groups.includes('safety') && supabase && user.id) {
         supabase
           .from('user_safety_settings')
-          .select('*')
+          .select(USER_SAFETY_COLUMNS)
           .eq('user_id', user.id)
           .limit(1)
           .then(
-            ({ data: safetyRows }) => {
+            ({ data: safetyRows, error }) => {
+              if (error) {
+                logSupabaseWarn('realtime_safety_refresh', error);
+                return;
+              }
               const safetyRow = Array.isArray(safetyRows) ? safetyRows[0] : null;
               if (safetyRow) {
                 setSafetySettings({
@@ -2035,7 +2064,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 });
               }
             },
-            () => {}
+            (err) => logSupabaseWarn('realtime_safety_refresh_reject', err)
           );
       }
     };
@@ -2209,9 +2238,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       applyLocalPresence(true);
       if (supabase && /^[0-9a-f-]{36}$/i.test(activeRoomId)) {
-        supabase.rpc('room_presence_heartbeat', { p_room_id: activeRoomId }).then(
-          () => {},
-          () => {}
+        trackSupabaseMutation(
+          'room_presence_heartbeat',
+          supabase.rpc('room_presence_heartbeat', { p_room_id: activeRoomId })
         );
       }
     };
@@ -2229,15 +2258,14 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         /^[0-9a-f-]{36}$/i.test(activeRoomId) &&
         /^[0-9a-f-]{36}$/i.test(uid)
       ) {
-        supabase
-          .from('room_presence')
-          .delete()
-          .eq('room_id', activeRoomId)
-          .eq('user_id', uid)
-          .then(
-            () => {},
-            () => {}
-          );
+        trackSupabaseMutation(
+          'room_presence_leave_unload',
+          supabase
+            .from('room_presence')
+            .delete()
+            .eq('room_id', activeRoomId)
+            .eq('user_id', uid)
+        );
       }
     };
 
@@ -2254,15 +2282,14 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         /^[0-9a-f-]{36}$/i.test(activeRoomId) &&
         /^[0-9a-f-]{36}$/i.test(uid)
       ) {
-        supabase
-          .from('room_presence')
-          .delete()
-          .eq('room_id', activeRoomId)
-          .eq('user_id', uid)
-          .then(
-            () => {},
-            () => {}
-          );
+        trackSupabaseMutation(
+          'room_presence_leave_cleanup',
+          supabase
+            .from('room_presence')
+            .delete()
+            .eq('room_id', activeRoomId)
+            .eq('user_id', uid)
+        );
       }
     };
   }, [activeView, selectedRoomId, user.id, user.username, isAuthenticated]);
@@ -2327,8 +2354,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (Array.isArray(parsed)) return parsed;
         }
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('read_nav_history', err);
     }
     return [];
   })());
@@ -2349,8 +2376,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           sessionStorage.setItem('bopoi_nav_history', JSON.stringify(nextStack));
         }
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('push_nav_history', err);
     }
   };
 
@@ -2390,8 +2417,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           isInternalNavRef.current = false;
         }, 60);
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      isInternalNavRef.current = false;
+      logClientWarn('set_active_view_history', err);
     }
   };
 
@@ -2432,8 +2460,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      isInternalNavRef.current = false;
+      logClientWarn('go_back_history', err);
     }
     setActiveView(fallbackView);
   };
@@ -2568,7 +2597,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           );
         }
         isFirstLoad = false;
-      } catch {
+      } catch (err) {
+        logClientWarn('handle_url_navigation', err);
         isFirstLoad = false;
       }
     };
@@ -3161,11 +3191,13 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     setUser((prev) => ({ ...prev, avatarUrl: updatedAvatar }));
     if (supabase && user.id && /^[0-9a-f-]{36}$/i.test(user.id)) {
-      supabase
-        .from('profiles')
-        .update({ avatar_url: updatedAvatar, character_mood: valid.id })
-        .eq('id', user.id)
-        .then(() => {}, () => {});
+      trackSupabaseMutation(
+        'update_character_mood',
+        supabase
+          .from('profiles')
+          .update({ avatar_url: updatedAvatar, character_mood: valid.id })
+          .eq('id', user.id)
+      );
     }
     realtimeManager.publish('CHARACTER_MOOD_UPDATED', {
       username: user.username,
@@ -3190,6 +3222,11 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const lastToastRef = useRef<Map<string, number>>(new Map());
   const lastStreamReconnectSyncRef = useRef(0);
+  const mutationGuardRef = useRef(createMutationLockGuard(60));
+
+  const acquireMutationLock = (key: string, windowMs: number = 1500): boolean => {
+    return mutationGuardRef.current.acquire(key, windowMs);
+  };
 
   const showToast = (message: string, type: 'success' | 'info' | 'error' = 'info') => {
     const cleanMsg = String(message || '').trim();
@@ -3243,11 +3280,12 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
     if (supabase && user.id && /^[0-9a-f-]{36}$/i.test(user.id)) {
-      supabase
-        .rpc('mark_notifications_read', {
+      trackSupabaseMutation(
+        'mark_notifications_read',
+        supabase.rpc('mark_notifications_read', {
           p_notification_id: notificationId || null,
         })
-        .then(() => {});
+      );
     }
   };
 
@@ -3318,6 +3356,10 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const cleanRecipient = recipientUsername.replace(/^@/, '').toLowerCase().trim();
     const recipientAcc = accounts.find((a) => a.username.toLowerCase() === cleanRecipient);
+
+    if (!acquireMutationLock(`anon_msg:${cleanRecipient}:${trimmed.slice(0, 64)}`, 1500)) {
+      return { success: false, error: 'Message already being delivered.' };
+    }
 
     if (recipientAcc?.isSuspended) {
       return {
@@ -3392,11 +3434,13 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
     if (supabase && /^[0-9a-f-]{36}$/i.test(messageId)) {
-      supabase
-        .from('anonymous_messages')
-        .update({ is_read: true, read_at: new Date().toISOString() })
-        .eq('id', messageId)
-        .then(() => {});
+      trackSupabaseMutation(
+        'mark_message_read',
+        supabase
+          .from('anonymous_messages')
+          .update({ is_read: true, read_at: new Date().toISOString() })
+          .eq('id', messageId)
+      );
     }
   };
 
@@ -3509,11 +3553,13 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setUser((prev) => {
           const nextState = !prev.linkActive;
           if (supabase && prev.id && /^[0-9a-f-]{36}$/i.test(prev.id)) {
-            supabase
-              .from('profiles')
-              .update({ link_active: nextState })
-              .eq('id', prev.id)
-              .then(() => {});
+            trackSupabaseMutation(
+              'toggle_link_active',
+              supabase
+                .from('profiles')
+                .update({ link_active: nextState })
+                .eq('id', prev.id)
+            );
           }
           showToast(
             nextState
@@ -3626,11 +3672,13 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
     if (supabase && /^[0-9a-f-]{36}$/i.test(messageId)) {
-      supabase
-        .from('anonymous_messages')
-        .delete()
-        .eq('id', messageId)
-        .then(() => {});
+      trackSupabaseMutation(
+        'delete_anonymous_message',
+        supabase
+          .from('anonymous_messages')
+          .delete()
+          .eq('id', messageId)
+      );
     }
     if (!silentToast) {
       showToast('Message removed from inbox', 'info');
@@ -3676,21 +3724,27 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const persistNewReportToBackends = (newReport: ModerationReport, skipSupabaseInsert = false) => {
     const envelope = serializeReportCaseEnvelope(newReport);
 
-    if (typeof fetch !== 'undefined' && !isApiRouteUnavailable('/api/reports/create')) {
+    if (typeof fetch !== 'undefined' && !isNavigatorOffline() && !isApiRouteUnavailable('/api/reports/create')) {
       getSupabaseAuthHeaders()
         .then((authHeaders) =>
-          fetch('/api/reports/create', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...authHeaders },
-            body: JSON.stringify({ report: newReport }),
-          })
+          resilientFetch<any>(
+            '/api/reports/create',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...authHeaders },
+              body: JSON.stringify({ report: newReport }),
+            },
+            { timeoutMs: 12000 }
+          )
         )
         .then((res) => {
           markApiRouteUnavailable('/api/reports/create', res.status);
-          return res.ok ? res.json() : null;
-        })
-        .then((data) => {
-          if (data?.id && data.id !== newReport.id) {
+          if (res.status === 429) {
+            showToast(res.error || 'Too many reports submitted. Please wait a moment.', 'error');
+            return;
+          }
+          const data = res.data;
+          if (res.ok && data?.id && data.id !== newReport.id) {
             setModerationReports((prev) =>
               prev.map((r) =>
                 r.id === newReport.id
@@ -3709,7 +3763,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           broadcastReportSync();
         })
-        .catch(() => {
+        .catch((err) => {
+          logClientWarn('create_report_api', err);
           broadcastReportSync();
         });
     } else {
@@ -3751,7 +3806,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
             syncAdminTablesFromSupabase();
           },
-          () => {}
+          (err) => logSupabaseWarn('persist_moderation_report', err)
         );
     }
   };
@@ -3819,24 +3874,34 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const envelope = serializeReportCaseEnvelope(updatedReport);
 
-    if (typeof fetch !== 'undefined' && !isApiRouteUnavailable('/api/reports/message')) {
+    if (typeof fetch !== 'undefined' && !isNavigatorOffline() && !isApiRouteUnavailable('/api/reports/message')) {
       getSupabaseAuthHeaders()
         .then((authHeaders) =>
-          fetch('/api/reports/message', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...authHeaders },
-            body: JSON.stringify({
-              reportId,
-              message: newMsg,
-              fullReport: updatedReport,
-            }),
-          })
+          resilientFetch(
+            '/api/reports/message',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...authHeaders },
+              body: JSON.stringify({
+                reportId,
+                message: newMsg,
+                fullReport: updatedReport,
+              }),
+            },
+            { timeoutMs: 12000 }
+          )
         )
         .then((res) => {
           markApiRouteUnavailable('/api/reports/message', res.status);
+          if (res.status === 429) {
+            showToast(res.error || 'Sending messages too quickly. Please wait a moment.', 'error');
+          }
           broadcastReportSync();
         })
-        .catch(() => broadcastReportSync());
+        .catch((err) => {
+          logClientWarn('send_report_message_api', err);
+          broadcastReportSync();
+        });
     } else {
       broadcastReportSync();
     }
@@ -3855,9 +3920,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updatedReport.reporterUserId &&
         /^[0-9a-f-]{36}$/i.test(updatedReport.reporterUserId)
       ) {
-        supabase
-          .from('notifications')
-          .insert({
+        trackSupabaseMutation(
+          'notify_report_reply',
+          supabase.from('notifications').insert({
             recipient_user_id: updatedReport.reporterUserId,
             type: 'report_reply',
             title: 'Moderator replied to your ticket',
@@ -3868,7 +3933,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             actor_username: user.username || 'moderator',
             is_anonymous: false,
           })
-          .then(() => {});
+        );
       }
     }
 
@@ -3902,21 +3967,34 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : { ...r, moderatorLastReadAt: now };
       })
     );
-    if (typeof fetch !== 'undefined' && !isApiRouteUnavailable('/api/reports/read')) {
+    if (typeof fetch !== 'undefined' && !isNavigatorOffline() && !isApiRouteUnavailable('/api/reports/read')) {
       getSupabaseAuthHeaders()
         .then((authHeaders) =>
-          fetch('/api/reports/read', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...authHeaders },
-            body: JSON.stringify({ reportId, viewerRole, timestamp: now }),
-          })
+          resilientFetch(
+            '/api/reports/read',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...authHeaders },
+              body: JSON.stringify({ reportId, viewerRole, timestamp: now }),
+            },
+            { timeoutMs: 8000 }
+          )
         )
         .then((res) => markApiRouteUnavailable('/api/reports/read', res.status))
-        .catch(() => {});
+        .catch((err) => logClientWarn('mark_report_read_api', err));
     }
   };
 
   const reportMessage = (messageId: string, reason: string, details?: string): ModerationReport => {
+    const existingDuplicate = moderationReports.find(
+      (r) => r.targetType === 'anonymous_message' && r.targetId === messageId
+    );
+    if (
+      existingDuplicate &&
+      !acquireMutationLock(`report_msg:${messageId}:${reason}`, 1500)
+    ) {
+      return existingDuplicate;
+    }
     const targetMsg = allMessages.find((m) => m.id === messageId);
     const fullReason = details?.trim() ? `${reason} — ${details.trim()}` : reason;
     const now = Date.now();
@@ -3987,13 +4065,14 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           blockedSenders: [...prev.blockedSenders, `sender_${messageId}`],
         }));
         if (supabase && /^[0-9a-f-]{36}$/i.test(messageId)) {
-          supabase
-            .rpc('report_or_block_message', {
+          trackSupabaseMutation(
+            'block_anon_sender',
+            supabase.rpc('report_or_block_message', {
               p_message_id: messageId,
               p_reason: 'Blocked by recipient',
               p_block_sender: true,
             })
-            .then(() => {});
+          );
         }
         executeDeleteMessage(messageId, true);
         showToast('Sender blocked from submitting future messages.', 'info');
@@ -4017,10 +4096,12 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           blockedSenders: nextBlocked,
         }));
         if (supabase && user.id && /^[0-9a-f-]{36}$/i.test(user.id)) {
-          supabase
-            .from('user_safety_settings')
-            .upsert({ user_id: user.id, blocked_senders: nextBlocked }, { onConflict: 'user_id' })
-            .then(() => {});
+          trackSupabaseMutation(
+            'unblock_anon_sender',
+            supabase
+              .from('user_safety_settings')
+              .upsert({ user_id: user.id, blocked_senders: nextBlocked }, { onConflict: 'user_id' })
+          );
         }
         showToast('Sender unblocked.', 'info');
       },
@@ -4041,10 +4122,12 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           blockedSenders: [],
         }));
         if (supabase && user.id && /^[0-9a-f-]{36}$/i.test(user.id)) {
-          supabase
-            .from('user_safety_settings')
-            .upsert({ user_id: user.id, blocked_senders: [] }, { onConflict: 'user_id' })
-            .then(() => {});
+          trackSupabaseMutation(
+            'clear_blocked_senders',
+            supabase
+              .from('user_safety_settings')
+              .upsert({ user_id: user.id, blocked_senders: [] }, { onConflict: 'user_id' })
+          );
         }
         showToast('All blocked senders cleared.', 'info');
       },
@@ -4055,6 +4138,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const cleanSubject = subject.trim() || 'General Question';
     const cleanMessage = message.trim();
     if (!cleanMessage) return null;
+    if (!acquireMutationLock(`support:${cleanSubject}:${cleanMessage.slice(0, 48)}`, 1500)) {
+      return null;
+    }
     const now = Date.now();
     const ticketId = `support_${now}`;
     const fullReason = `[${cleanSubject}] ${cleanMessage}`;
@@ -4117,19 +4203,21 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setUser((prev) => {
       const next = { ...prev, ...safeUpdates };
       if (supabase && prev.id && /^[0-9a-f-]{36}$/i.test(prev.id)) {
-        supabase
-          .from('profiles')
-          .update({
-            display_name: next.displayName,
-            username: next.username,
-            avatar_url: next.avatarUrl,
-            bio: next.bio,
-            campus: next.campus,
-            link_active: next.linkActive,
-            custom_prompt: next.customPrompt,
-          })
-          .eq('id', prev.id)
-          .then(() => {}, () => {});
+        trackSupabaseMutation(
+          'update_profile',
+          supabase
+            .from('profiles')
+            .update({
+              display_name: next.displayName,
+              username: next.username,
+              avatar_url: next.avatarUrl,
+              bio: next.bio,
+              campus: next.campus,
+              link_active: next.linkActive,
+              custom_prompt: next.customPrompt,
+            })
+            .eq('id', prev.id)
+        );
       }
       if (safeUpdates.avatarUrl || safeUpdates.displayName || safeUpdates.username) {
         setSocialPosts((posts) =>
@@ -4175,10 +4263,12 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       hiddenWords: nextWords,
     }));
     if (supabase && user.id && /^[0-9a-f-]{36}$/i.test(user.id)) {
-      supabase
-        .from('user_safety_settings')
-        .upsert({ user_id: user.id, hidden_words: nextWords }, { onConflict: 'user_id' })
-        .then(() => {}, () => {});
+      trackSupabaseMutation(
+        'add_hidden_word',
+        supabase
+          .from('user_safety_settings')
+          .upsert({ user_id: user.id, hidden_words: nextWords }, { onConflict: 'user_id' })
+      );
     }
     showToast(`Added "${trimmed}" to blocked words list.`, 'success');
   };
@@ -4198,10 +4288,12 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           hiddenWords: nextWords,
         }));
         if (supabase && user.id && /^[0-9a-f-]{36}$/i.test(user.id)) {
-          supabase
-            .from('user_safety_settings')
-            .upsert({ user_id: user.id, hidden_words: nextWords }, { onConflict: 'user_id' })
-            .then(() => {}, () => {});
+          trackSupabaseMutation(
+            'remove_hidden_word',
+            supabase
+              .from('user_safety_settings')
+              .upsert({ user_id: user.id, hidden_words: nextWords }, { onConflict: 'user_id' })
+          );
         }
         showToast(`Removed "${word}" from filter.`, 'info');
       },
@@ -4220,8 +4312,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         showToast(`Link for @${targetUsername} copied! Share on WhatsApp or IG`, 'success');
         return true;
       }
-    } catch {
-      // Fallback
+    } catch (err) {
+      logClientWarn('copy_user_link', err);
     }
     showToast(`Link: ${linkUrl}`, 'info');
     return true;
@@ -4279,7 +4371,10 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
     }));
     if (supabase && /^[0-9a-f-]{36}$/i.test(existing.id)) {
-      supabase.rpc('toggle_answer_like', { p_answer_id: existing.id }).then(() => {}, () => {});
+      trackSupabaseMutation(
+        'toggle_answer_like',
+        supabase.rpc('toggle_answer_like', { p_answer_id: existing.id })
+      );
     }
   };
 
@@ -4321,17 +4416,33 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         let resolvedFromProfile = false;
 
         if (!targetEmail) {
-          const { data: lookupRows } = await withAuthTimeout(
-            sb.from('profiles').select('*').ilike('username', query).limit(1),
-            10000,
-            'Request timed out — please check your connection and try again.'
-          );
-          const lookupRow = Array.isArray(lookupRows) ? lookupRows[0] : null;
-          if (lookupRow) {
-            preloadedProfile = lookupRow;
-            if (lookupRow.email) {
-              targetEmail = String(lookupRow.email).trim().toLowerCase();
+          try {
+            const rpcRes = await withAuthTimeout(
+              sb.rpc('resolve_login_email', { p_username: query }),
+              6000,
+              'Request timed out — please check your connection and try again.'
+            );
+            if (!rpcRes.error && typeof rpcRes.data === 'string' && rpcRes.data.includes('@')) {
+              targetEmail = rpcRes.data.trim().toLowerCase();
               resolvedFromProfile = true;
+            }
+          } catch (err) {
+            logSupabaseWarn('resolve_login_email_rpc', err);
+          }
+
+          if (!targetEmail) {
+            const { data: lookupRows } = await withAuthTimeout(
+              sb.from('profiles').select('id, username, email').ilike('username', query).limit(1),
+              10000,
+              'Request timed out — please check your connection and try again.'
+            );
+            const lookupRow = Array.isArray(lookupRows) ? lookupRows[0] : null;
+            if (lookupRow) {
+              preloadedProfile = lookupRow;
+              if (lookupRow.email) {
+                targetEmail = String(lookupRow.email).trim().toLowerCase();
+                resolvedFromProfile = true;
+              }
             }
           }
         }
@@ -4394,22 +4505,32 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           lastRealtimeTokenRef.current = data.session.access_token;
           try {
             sb.realtime.setAuth(data.session.access_token);
-          } catch {
-            // ignore
+          } catch (err) {
+            logSupabaseWarn('login_realtime_set_auth', err);
           }
         }
 
         let profileRow =
-          preloadedProfile && preloadedProfile.id === data.user.id ? preloadedProfile : null;
+          preloadedProfile && preloadedProfile.id === data.user.id && preloadedProfile.display_name
+            ? preloadedProfile
+            : null;
         if (!profileRow) {
           try {
-            const { data: profileRows } = await withAuthTimeout(
-              sb.from('profiles').select('*').eq('id', data.user.id).limit(1),
+            let profileRes: { data: Record<string, any>[] | null; error: any } = await withAuthTimeout(
+              sb.from('profiles').select(SELF_PROFILE_COLUMNS).eq('id', data.user.id).limit(1),
               8000,
               'Profile fetch timed out'
             );
-            profileRow = Array.isArray(profileRows) ? profileRows[0] ?? null : null;
-          } catch {
+            if (profileRes.error && isMissingColumnError(profileRes.error)) {
+              profileRes = await withAuthTimeout(
+                sb.from('profiles').select(SELF_PROFILE_CORE_COLUMNS).eq('id', data.user.id).limit(1),
+                8000,
+                'Profile fetch timed out'
+              );
+            }
+            profileRow = Array.isArray(profileRes.data) ? profileRes.data[0] ?? null : null;
+          } catch (err) {
+            logSupabaseWarn('login_profile_fetch', err);
             profileRow = null;
           }
         }
@@ -4453,8 +4574,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
 
         if (!profileRow) {
-          sb.from('profiles')
-            .upsert(
+          trackSupabaseMutation(
+            'login_heal_missing_profile',
+            sb.from('profiles').upsert(
               {
                 id: loadedUser.id,
                 username: loadedUser.username,
@@ -4469,7 +4591,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               },
               { onConflict: 'id' }
             )
-            .then(() => {}, () => {});
+          );
         }
 
         const commitLogin = () => {
@@ -4487,7 +4609,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           safeWriteString(`bopoi_default_login_view_${loadedUser.id}`, startupTarget);
           safeRemoveItem('bopoi_default_login_view_pending');
           if (hasPendingPreLogin && sb) {
-            sb.auth.updateUser({ data: { default_login_view: startupTarget } }).catch(() => {});
+            sb.auth
+              .updateUser({ data: { default_login_view: startupTarget } })
+              .catch((err) => logSupabaseWarn('sync_pending_login_view', err));
           }
           if (userRef.current.id && userRef.current.id !== loadedUser.id) {
             queryClient.cancelQueries({ queryKey: ['bopoi'] });
@@ -4682,25 +4806,39 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (
           isEmailFreeSignup &&
           typeof fetch !== 'undefined' &&
+          !isNavigatorOffline() &&
           !isApiRouteUnavailable('/api/auth/signup')
         ) {
           try {
-            const apiRes = await fetch('/api/auth/signup', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                displayName: params.displayName.trim(),
-                username: cleanUsername,
-                password: params.password,
-                campus: params.campus || 'Chrisland University',
-                bio: newAccount.bio,
-                avatarUrl: params.avatarUrl,
-              }),
-            });
+            const apiRes = await resilientFetch<any>(
+              '/api/auth/signup',
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  displayName: params.displayName.trim(),
+                  username: cleanUsername,
+                  password: params.password,
+                  campus: params.campus || 'Chrisland University',
+                  bio: newAccount.bio,
+                  avatarUrl: params.avatarUrl,
+                }),
+              },
+              { timeoutMs: 15000 }
+            );
             markApiRouteUnavailable('/api/auth/signup', apiRes.status);
-            const contentType = apiRes.headers.get('content-type') || '';
-            if (contentType.includes('application/json')) {
-              const json = await apiRes.json();
+            if (apiRes.status === 429) {
+              pendingAuthTransitionRef.current = false;
+              pendingAuthTransitionSinceRef.current = 0;
+              return {
+                success: false,
+                error:
+                  apiRes.error ||
+                  'Too many signup attempts. Please wait a minute before trying again.',
+              };
+            }
+            const json = apiRes.data;
+            if (json) {
               if (apiRes.ok && json?.ok && json?.authEmail) {
                 handledByServerSignup = true;
                 const signInRes = await withAuthTimeout(
@@ -4725,8 +4863,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 };
               }
             }
-          } catch {
-            // Fall back cleanly to client Supabase Auth below
+          } catch (err) {
+            logClientWarn('server_signup_fallback', err);
           }
         }
 
@@ -4799,8 +4937,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           lastRealtimeTokenRef.current = data.session.access_token;
           try {
             sb.realtime.setAuth(data.session.access_token);
-          } catch {
-            // ignore
+          } catch (err) {
+            logSupabaseWarn('signup_realtime_set_auth', err);
           }
         }
 
@@ -4827,8 +4965,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             8000,
             'Profile creation timed out'
           );
-        } catch {
-          // Non-fatal: session is active and profile row can heal on reload
+        } catch (err) {
+          logSupabaseWarn('signup_profile_upsert', err);
         }
 
         const commitRegistration = () => {
@@ -4933,14 +5071,16 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         .updateUser({
           data: { onboarding_completed: true },
         })
-        .catch(() => {});
+        .catch((err) => logSupabaseWarn('complete_onboarding_auth_meta', err));
 
       if (targetUserId && /^[0-9a-f-]{36}$/i.test(targetUserId)) {
-        supabase
-          .from('profiles')
-          .update({ onboarding_completed: true })
-          .eq('id', targetUserId)
-          .then(() => {}, () => {});
+        trackSupabaseMutation(
+          'complete_onboarding_flag',
+          supabase
+            .from('profiles')
+            .update({ onboarding_completed: true })
+            .eq('id', targetUserId)
+        );
       }
     }
 
@@ -4973,7 +5113,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       onConfirm: () => {
         clearCachedSupabaseSession();
         if (supabase) {
-          supabase.auth.signOut().catch(() => {});
+          supabase.auth.signOut().catch((err) => logSupabaseWarn('auth_sign_out', err));
         }
         safeRemoveItem('bopoi_user');
         safeRemoveItem('bopoi_notifications');
@@ -5022,12 +5162,13 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     if (supabase && /^[0-9a-f-]{36}$/i.test(messageId)) {
-      supabase
-        .rpc('add_anonymous_message_reaction', {
+      trackSupabaseMutation(
+        'add_anonymous_message_reaction',
+        supabase.rpc('add_anonymous_message_reaction', {
           p_message_id: messageId,
           p_emoji: emoji,
         })
-        .then(() => {});
+      );
     }
   };
 
@@ -5093,7 +5234,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         })
         .then(({ error }) => {
           if (error) {
-            console.warn('[Bopoi] Failed to save DM reply:', error.message);
+            logSupabaseWarn('post_private_convo_reply', error);
           }
           realtimeManager.publish('MESSAGES_UPDATED', { messageId });
           queryClient.invalidateQueries({ queryKey: ['bopoi', 'messages'] });
@@ -5105,6 +5246,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const togglePostLike = (postId: string) => {
     if (!requireAuth('like posts')) return;
+    if (!acquireMutationLock(`post_like:${postId}`, 250)) return;
     recordPostBanditInteraction(supabase, postId, true, 1500);
     setSocialPosts((prev) =>
       prev.map((post) => {
@@ -5118,12 +5260,16 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
     );
     if (supabase && /^[0-9a-f-]{36}$/i.test(postId)) {
-      supabase.rpc('toggle_post_like', { p_post_id: postId }).then(() => {});
+      trackSupabaseMutation(
+        'toggle_post_like',
+        supabase.rpc('toggle_post_like', { p_post_id: postId })
+      );
     }
   };
 
   const togglePostBookmark = (postId: string) => {
     if (!requireAuth('bookmark posts')) return;
+    if (!acquireMutationLock(`post_bookmark:${postId}`, 250)) return;
     setSocialPosts((prev) =>
       prev.map((post) => {
         if (post.id !== postId) return post;
@@ -5133,7 +5279,10 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
     );
     if (supabase && /^[0-9a-f-]{36}$/i.test(postId)) {
-      supabase.rpc('toggle_post_bookmark', { p_post_id: postId }).then(() => {});
+      trackSupabaseMutation(
+        'toggle_post_bookmark',
+        supabase.rpc('toggle_post_bookmark', { p_post_id: postId })
+      );
     }
   };
 
@@ -5197,7 +5346,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pendingPollVotesRef.current[postId] = { optionId, ts: Date.now() };
       const previousJob = pollVoteQueueRef.current[postId] || Promise.resolve();
       const nextJob = previousJob
-        .catch(() => {})
+        .catch((err) => {
+          logSupabaseWarn('poll_vote_queue_prev', err);
+        })
         .then(async () => {
           const latestPending = pendingPollVotesRef.current[postId];
           // If the user already tapped another option while queued, skip the superseded RPC
@@ -5237,6 +5388,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!canUserWrite('post comments')) return;
     const trimmed = text.trim();
     if (!trimmed && !media?.mediaUrl) return;
+    if (!acquireMutationLock(`post_comment:${postId}:${trimmed.slice(0, 64)}:${media?.mediaUrl || ''}`, 1500)) {
+      return;
+    }
     if (trimmed) {
       const blocked = findBlockedWord(trimmed);
       if (blocked) {
@@ -5304,9 +5458,13 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           text: serializedText,
         })
         .select('id')
-        .single()
-        .then(({ data: inserted }) => {
-          if (inserted?.id) {
+        .maybeSingle()
+        .then(
+          ({ data: inserted, error }) => {
+            if (error) {
+              logSupabaseWarn('insert_post_comment', error);
+            }
+            if (inserted?.id) {
             const realId = String(inserted.id);
             const swapCommentId = (post: SocialPost): SocialPost => {
               if (post.id !== postId || !post.comments) return post;
@@ -5345,7 +5503,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const origin = typeof window !== 'undefined' ? window.location.origin : 'https://bopoi.com';
     const url = `${origin}/?post=${postId}&comment=${commentId}#post-${postId}`;
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      navigator.clipboard.writeText(url).catch(() => {});
+      navigator.clipboard.writeText(url).catch((err) => {
+        logClientWarn('share_comment_clipboard', err);
+      });
     }
     showToast(
       `Comment link${authorName ? ` by ${authorName}` : ''} copied to clipboard!`,
@@ -5374,7 +5534,10 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
     );
     if (supabase && /^[0-9a-f-]{36}$/i.test(commentId)) {
-      supabase.rpc('toggle_comment_like', { p_comment_id: commentId }).then(() => {});
+      trackSupabaseMutation(
+        'toggle_comment_like',
+        supabase.rpc('toggle_comment_like', { p_comment_id: commentId })
+      );
     }
   };
 
@@ -5389,7 +5552,10 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
     );
     if (supabase && /^[0-9a-f-]{36}$/i.test(postId)) {
-      supabase.rpc('increment_post_share', { p_post_id: postId }).then(() => {});
+      trackSupabaseMutation(
+        'increment_post_share',
+        supabase.rpc('increment_post_share', { p_post_id: postId })
+      );
     }
   };
 
@@ -5458,7 +5624,10 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           })
         );
         if (supabase && /^[0-9a-f-]{36}$/i.test(roomId)) {
-          supabase.rpc('toggle_join_room', { p_room_id: roomId }).then(() => {});
+          trackSupabaseMutation(
+            'toggle_join_room',
+            supabase.rpc('toggle_join_room', { p_room_id: roomId })
+          );
         }
       },
     });
@@ -5922,6 +6091,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }): CommunityRoom => {
     if (!requireAuth('create an anonymous room')) return rooms[0];
     if (!canUserWrite('create rooms')) return rooms[0];
+    if (!acquireMutationLock(`create_room:${params.name.trim().toLowerCase()}`, 1500)) {
+      return rooms[0];
+    }
     if (!platformSettings.allowNewRooms && !isAdminUnlocked) {
       showToast('Room creation is temporarily disabled by Campus Moderators.', 'error');
       return rooms[0];
@@ -6046,8 +6218,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           try {
             const { data: sessionData } = await supabase.auth.getSession();
             authUid = sessionData?.session?.user?.id || null;
-          } catch {
-            // ignore
+          } catch (err) {
+            logSupabaseWarn('create_room_get_session', err);
           }
 
           const candidateCreatorId =
@@ -6076,7 +6248,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               creator_user_id: candidateCreatorId,
             })
             .select('id')
-            .single();
+            .maybeSingle();
 
           // Fallback: if candidateCreatorId failed FK or RLS check, retry with creator_user_id: null
           if ((error || !insertedRoom?.id) && candidateCreatorId !== null) {
@@ -6087,7 +6259,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 creator_user_id: null,
               })
               .select('id')
-              .single();
+              .maybeSingle();
             insertedRoom = retryRes.data;
             error = retryRes.error;
           }
@@ -6155,8 +6327,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setSelectedRoomId((prevId) => (prevId === tempRoomId ? realRoomId : prevId));
             queryClient.invalidateQueries({ queryKey: ['bopoi', 'rooms'] });
           }
-        } catch {
-          // Local room state and localStorage override remain intact
+        } catch (err) {
+          logSupabaseWarn('create_room_supabase', err);
         }
       })();
     }
@@ -6184,11 +6356,13 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setActiveView('rooms');
         }
         if (supabase && /^[0-9a-f-]{36}$/i.test(roomId)) {
-          supabase
-            .from('community_rooms')
-            .delete()
-            .eq('id', roomId)
-            .then(() => {});
+          trackSupabaseMutation(
+            'delete_community_room',
+            supabase
+              .from('community_rooms')
+              .delete()
+              .eq('id', roomId)
+          );
         }
         if (isAdminUnlockedRef.current) {
           recordAdminAudit(
@@ -6261,20 +6435,22 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       /^[0-9a-f-]{36}$/i.test(user.id) &&
       /^[0-9a-f-]{36}$/i.test(roomId)
     ) {
-      supabase
-        .from('room_assigned_personas')
-        .upsert(
-          {
-            room_id: roomId,
-            user_id: user.id,
-            alias: persona.alias,
-            mask_id: persona.maskId,
-            mask_emoji: persona.maskEmoji,
-            is_custom: persona.isCustom,
-          },
-          { onConflict: 'room_id,user_id' }
-        )
-        .then(() => {});
+      trackSupabaseMutation(
+        'assign_room_persona',
+        supabase
+          .from('room_assigned_personas')
+          .upsert(
+            {
+              room_id: roomId,
+              user_id: user.id,
+              alias: persona.alias,
+              mask_id: persona.maskId,
+              mask_emoji: persona.maskEmoji,
+              is_custom: persona.isCustom,
+            },
+            { onConflict: 'room_id,user_id' }
+          )
+      );
     }
   };
 
@@ -6296,6 +6472,14 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!canUserWrite('send room messages')) return;
     const trimmed = text.trim();
     if (!trimmed && !media?.mediaUrl) return;
+    if (
+      !acquireMutationLock(
+        `room_msg:${roomId}:${trimmed.slice(0, 64)}:${media?.mediaUrl || ''}`,
+        1200
+      )
+    ) {
+      return;
+    }
 
     const targetRoom = rooms.find((r) => r.id === roomId);
     if (targetRoom?.isLocked && !isAdminUnlocked) {
@@ -6394,8 +6578,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (session?.user?.id) {
             sessionUserId = session.user.id;
           }
-        } catch {
-          // ignore
+        } catch (err) {
+          logSupabaseWarn('room_msg_get_session', err);
         }
 
         const primaryAuthorUserId =
@@ -6425,45 +6609,52 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             author_user_id: primaryAuthorUserId,
           })
           .select('id')
-          .single();
+          .maybeSingle();
 
         if (!error && inserted?.id) {
           reconcileRealMsgId(String(inserted.id));
           return;
         }
+        if (error) {
+          logSupabaseWarn('room_message_direct_insert', error);
+        }
 
         // Fallback to server-side persistence if available and client insert was blocked by RLS
-        if (!isApiRouteUnavailable('/api/rooms/send-message')) {
+        if (!isNavigatorOffline() && !isApiRouteUnavailable('/api/rooms/send-message')) {
           try {
             const authHeaders = await getSupabaseAuthHeaders();
-            const res = await fetch('/api/rooms/send-message', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', ...authHeaders },
-              body: JSON.stringify({
-                roomId,
-                authorUserId: primaryAuthorUserId,
-                authorName: newMsg.authorName,
-                authorUsername: newMsg.authorUsername,
-                authorAvatar: newMsg.authorAvatar || null,
-                authorCampus: newMsg.authorCampus || null,
-                authorMaskEmoji: newMsg.authorMaskEmoji || null,
-                authorAlias: newMsg.authorAlias || null,
-                isAnonymous: isAnon,
-                text: serializedText,
-                replyToId: validReplyToId,
-                replyToAuthorName: replyTo?.authorName || null,
-                replyToText: replyTo?.text || null,
-              }),
-            });
+            const res = await resilientFetch<any>(
+              '/api/rooms/send-message',
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...authHeaders },
+                body: JSON.stringify({
+                  roomId,
+                  authorUserId: primaryAuthorUserId,
+                  authorName: newMsg.authorName,
+                  authorUsername: newMsg.authorUsername,
+                  authorAvatar: newMsg.authorAvatar || null,
+                  authorCampus: newMsg.authorCampus || null,
+                  authorMaskEmoji: newMsg.authorMaskEmoji || null,
+                  authorAlias: newMsg.authorAlias || null,
+                  isAnonymous: isAnon,
+                  text: serializedText,
+                  replyToId: validReplyToId,
+                  replyToAuthorName: replyTo?.authorName || null,
+                  replyToText: replyTo?.text || null,
+                }),
+              },
+              { timeoutMs: 12000 }
+            );
             markApiRouteUnavailable('/api/rooms/send-message', res.status);
-            if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
-              const json = await res.json();
-              if (json?.id) {
-                reconcileRealMsgId(String(json.id));
-              }
+            if (res.status === 429) {
+              showToast(res.error || 'Sending messages too fast. Please wait a moment.', 'error');
             }
-          } catch {
-            // Kept in local room message backup store
+            if (res.ok && res.data?.id) {
+              reconcileRealMsgId(String(res.data.id));
+            }
+          } catch (err) {
+            logSupabaseWarn('room_message_api_fallback', err);
           }
         }
       })();
@@ -6483,6 +6674,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const toggleRoomMessageLike = (roomId: string, messageId: string) => {
     if (!requireAuth('like room messages')) return;
+    if (!acquireMutationLock(`room_msg_like:${roomId}:${messageId}`, 250)) return;
     setRooms((prev) =>
       prev.map((r) => {
         if (r.id !== roomId || !r.messages) return r;
@@ -6499,7 +6691,10 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
     );
     if (supabase && /^[0-9a-f-]{36}$/i.test(messageId)) {
-      supabase.rpc('toggle_room_message_like', { p_message_id: messageId }).then(() => {});
+      trackSupabaseMutation(
+        'toggle_room_message_like',
+        supabase.rpc('toggle_room_message_like', { p_message_id: messageId })
+      );
     }
   };
 
@@ -6530,9 +6725,10 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
     );
     if (supabase && /^[0-9a-f-]{36}$/i.test(messageId)) {
-      supabase
-        .rpc('toggle_room_message_reaction', { p_message_id: messageId, p_emoji: emoji })
-        .then(() => {});
+      trackSupabaseMutation(
+        'toggle_room_message_reaction',
+        supabase.rpc('toggle_room_message_reaction', { p_message_id: messageId, p_emoji: emoji })
+      );
     }
   };
 
@@ -6573,9 +6769,15 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (supabase && /^[0-9a-f-]{36}$/i.test(roomId)) {
       if (!wasJoined) {
-        supabase.rpc('toggle_join_room', { p_room_id: roomId }).then(() => {}, () => {});
+        trackSupabaseMutation(
+          'enter_room_join',
+          supabase.rpc('toggle_join_room', { p_room_id: roomId })
+        );
       }
-      supabase.rpc('room_presence_heartbeat', { p_room_id: roomId }).then(() => {}, () => {});
+      trackSupabaseMutation(
+        'enter_room_heartbeat',
+        supabase.rpc('room_presence_heartbeat', { p_room_id: roomId })
+      );
     }
 
     try {
@@ -6593,8 +6795,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           isInternalNavRef.current = false;
         }, 60);
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      isInternalNavRef.current = false;
+      logClientWarn('enter_room_history', err);
     }
   };
 
@@ -6853,6 +7056,14 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }): SocialPost => {
     if (!requireAuth('create posts, polls, or confessions')) return socialPosts[0];
     if (!canUserWrite('create posts')) return socialPosts[0];
+    if (
+      !acquireMutationLock(
+        `create_post:${params.type}:${(params.title || '').trim().slice(0, 40)}:${params.content.trim().slice(0, 64)}:${params.media?.mediaUrl || ''}`,
+        1500
+      )
+    ) {
+      return socialPosts[0];
+    }
     if (params.type === 'confession' && !platformSettings.allowAnonymousConfessions && !isAdminUnlocked) {
       showToast('Anonymous confessions are temporarily disabled by Campus Moderators.', 'error');
       return socialPosts[0];
@@ -6962,7 +7173,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           poll_expires_in: newPost.pollExpiresIn || null,
         })
         .select('id')
-        .single()
+        .maybeSingle()
         .then(async ({ data: inserted, error }) => {
           if (!error && inserted?.id && supabase) {
             const realPostId = String(inserted.id);
@@ -7088,11 +7299,13 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       goBack('home');
     }
     if (supabase && /^[0-9a-f-]{36}$/i.test(postId)) {
-      supabase
-        .from('social_posts')
-        .delete()
-        .eq('id', postId)
-        .then(() => {});
+      trackSupabaseMutation(
+        'delete_social_post',
+        supabase
+          .from('social_posts')
+          .delete()
+          .eq('id', postId)
+      );
     }
     if (isAdminUnlockedRef.current) {
       recordAdminAudit('delete_post', 'social_post', postId, `Deleted post ${postId.slice(0, 8)}`);
@@ -7133,6 +7346,15 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     reason: string = 'Community guidelines violation',
     details?: string
   ): ModerationReport => {
+    const existingDuplicate = moderationReports.find(
+      (r) => r.targetType === 'social_post' && r.targetId === postId
+    );
+    if (
+      existingDuplicate &&
+      !acquireMutationLock(`report_post:${postId}:${reason}`, 1500)
+    ) {
+      return existingDuplicate;
+    }
     const targetPost = socialPosts.find((p) => p.id === postId);
     const fullReason = details?.trim() ? `${reason} — ${details.trim()}` : reason;
     const now = Date.now();
@@ -7196,9 +7418,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setAdminAuditLogs((prev) => [newLog, ...prev.slice(0, 99)]);
     if (supabase) {
-      supabase
-        .from('admin_audit_logs')
-        .insert({
+      trackSupabaseMutation(
+        'record_admin_audit',
+        supabase.from('admin_audit_logs').insert({
           admin_user_id: user.id && /^[0-9a-f-]{36}$/i.test(user.id) ? user.id : null,
           admin_username: adminName,
           action_type: actionType,
@@ -7206,7 +7428,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           target_id: targetId,
           summary,
         })
-        .then(() => {});
+      );
     }
   };
 
@@ -7423,21 +7645,28 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const sb = supabase;
       const isUuid = /^[0-9a-f-]{36}$/i.test(targetUserId);
       const runUpdate = async () => {
-        const query = isUuid
-          ? sb.from('profiles').update(fullPatch).eq('id', targetUserId)
-          : sb.from('profiles').update(fullPatch).ilike('username', targetUsername);
-        const { error } = await query;
-        if (error && Object.keys(corePatch).length > 0) {
-          // Fallback to guaranteed core schema columns if extended columns are not yet migrated
-          if (isUuid) {
-            await sb.from('profiles').update(corePatch).eq('id', targetUserId);
-          } else {
-            await sb.from('profiles').update(corePatch).ilike('username', targetUsername);
+        try {
+          const query = isUuid
+            ? sb.from('profiles').update(fullPatch).eq('id', targetUserId)
+            : sb.from('profiles').update(fullPatch).ilike('username', targetUsername);
+          const { error } = await query;
+          if (error) {
+            logSupabaseWarn('admin_update_profile_full', error, { targetUsername });
+            if (Object.keys(corePatch).length > 0 && isMissingColumnError(error)) {
+              const fallbackRes = isUuid
+                ? await sb.from('profiles').update(corePatch).eq('id', targetUserId)
+                : await sb.from('profiles').update(corePatch).ilike('username', targetUsername);
+              if (fallbackRes.error) {
+                logSupabaseWarn('admin_update_profile_core', fallbackRes.error, { targetUsername });
+              }
+            }
           }
+          queryClient.invalidateQueries({ queryKey: ['bopoi', 'profiles'] });
+        } catch (err) {
+          logSupabaseWarn('admin_update_profile', err, { targetUsername });
         }
-        queryClient.invalidateQueries({ queryKey: ['bopoi', 'profiles'] });
       };
-      runUpdate();
+      void runUpdate();
     }
 
     const actionSummary =
@@ -7547,9 +7776,15 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const delQuery = isUuid
             ? supabase.from('profiles').delete().eq('id', targetUserId)
             : supabase.from('profiles').delete().ilike('username', uname);
-          delQuery.then(() => {
-            queryClient.invalidateQueries({ queryKey: ['bopoi', 'profiles'] });
-          });
+          trackSupabaseMutation(
+            'admin_delete_user',
+            Promise.resolve(delQuery).then((res) => {
+              if (!res.error) {
+                queryClient.invalidateQueries({ queryKey: ['bopoi', 'profiles'] });
+              }
+              return res;
+            })
+          );
         }
 
         recordAdminAudit('delete_user', 'profile', targetUserId, `Deleted user account @${uname}`);
@@ -7626,26 +7861,33 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ]);
 
     if (supabase && /^[0-9a-f-]{36}$/i.test(generatedId)) {
-      supabase
-        .from('profiles')
-        .upsert(
-          {
-            id: generatedId,
-            username: newProfile.username,
-            display_name: newProfile.displayName,
-            email: newProfile.email,
-            avatar_url: newProfile.avatarUrl,
-            bio: newProfile.bio,
-            campus: newProfile.campus,
-            link_active: true,
-            is_admin: newProfile.isAdmin,
-            is_creator: newProfile.isCreator,
-          },
-          { onConflict: 'username' }
-        )
-        .then(() => {
-          queryClient.invalidateQueries({ queryKey: ['bopoi', 'profiles'] });
-        });
+      trackSupabaseMutation(
+        'admin_create_user',
+        Promise.resolve(
+          supabase
+            .from('profiles')
+            .upsert(
+              {
+                id: generatedId,
+                username: newProfile.username,
+                display_name: newProfile.displayName,
+                email: newProfile.email,
+                avatar_url: newProfile.avatarUrl,
+                bio: newProfile.bio,
+                campus: newProfile.campus,
+                link_active: true,
+                is_admin: newProfile.isAdmin,
+                is_creator: newProfile.isCreator,
+              },
+              { onConflict: 'username' }
+            )
+        ).then((res) => {
+          if (!res.error) {
+            queryClient.invalidateQueries({ queryKey: ['bopoi', 'profiles'] });
+          }
+          return res;
+        })
+      );
     }
 
     recordAdminAudit(
@@ -7675,13 +7917,17 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (updates.isFeatured !== undefined) dbPatch.is_featured = updates.isFeatured;
       if (updates.isAnonymous !== undefined) dbPatch.is_anonymous = updates.isAnonymous;
 
-      supabase
-        .from('social_posts')
-        .update(dbPatch)
-        .eq('id', postId)
-        .then(() => {
-          queryClient.invalidateQueries({ queryKey: ['bopoi', 'socialPosts'] });
-        });
+      trackSupabaseMutation(
+        'admin_update_post',
+        Promise.resolve(
+          supabase.from('social_posts').update(dbPatch).eq('id', postId)
+        ).then((res) => {
+          if (!res.error) {
+            queryClient.invalidateQueries({ queryKey: ['bopoi', 'socialPosts'] });
+          }
+          return res;
+        })
+      );
     }
 
     const summary =
@@ -7714,13 +7960,17 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSelectedPost((prev) => (prev && prev.id === postId ? removeFromPost(prev) : prev));
 
     if (supabase && /^[0-9a-f-]{36}$/i.test(commentId)) {
-      supabase
-        .from('post_comments')
-        .delete()
-        .eq('id', commentId)
-        .then(() => {
-          queryClient.invalidateQueries({ queryKey: ['bopoi', 'socialPosts'] });
-        });
+      trackSupabaseMutation(
+        'admin_delete_comment',
+        Promise.resolve(
+          supabase.from('post_comments').delete().eq('id', commentId)
+        ).then((res) => {
+          if (!res.error) {
+            queryClient.invalidateQueries({ queryKey: ['bopoi', 'socialPosts'] });
+          }
+          return res;
+        })
+      );
     }
 
     recordAdminAudit(
@@ -7789,13 +8039,17 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (updates.isFeatured !== undefined) dbPatch.is_featured = updates.isFeatured;
         if (updates.tags !== undefined) dbPatch.tags = updates.tags;
 
-        supabase
-          .from('community_rooms')
-          .update(dbPatch)
-          .eq('id', roomId)
-          .then(() => {
-            queryClient.invalidateQueries({ queryKey: ['bopoi', 'rooms'] });
-          });
+        trackSupabaseMutation(
+          'admin_update_room',
+          Promise.resolve(
+            supabase.from('community_rooms').update(dbPatch).eq('id', roomId)
+          ).then((res) => {
+            if (!res.error) {
+              queryClient.invalidateQueries({ queryKey: ['bopoi', 'rooms'] });
+            }
+            return res;
+          })
+        );
       }
 
       const summary =
@@ -7863,13 +8117,17 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     if (supabase && /^[0-9a-f-]{36}$/i.test(messageId)) {
-      supabase
-        .from('room_messages')
-        .delete()
-        .eq('id', messageId)
-        .then(() => {
-          queryClient.invalidateQueries({ queryKey: ['bopoi', 'rooms'] });
-        });
+      trackSupabaseMutation(
+        'admin_delete_room_message',
+        Promise.resolve(
+          supabase.from('room_messages').delete().eq('id', messageId)
+        ).then((res) => {
+          if (!res.error) {
+            queryClient.invalidateQueries({ queryKey: ['bopoi', 'rooms'] });
+          }
+          return res;
+        })
+      );
     }
 
     recordAdminAudit(
@@ -7909,14 +8167,18 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     if (supabase && /^[0-9a-f-]{36}$/i.test(messageId)) {
-      supabase
-        .from('anonymous_messages')
-        .delete()
-        .eq('id', messageId)
-        .then(() => {
-          queryClient.invalidateQueries({ queryKey: ['bopoi', 'messages'] });
-          syncAdminTablesFromSupabase();
-        });
+      trackSupabaseMutation(
+        'admin_delete_anonymous_message',
+        Promise.resolve(
+          supabase.from('anonymous_messages').delete().eq('id', messageId)
+        ).then((res) => {
+          if (!res.error) {
+            queryClient.invalidateQueries({ queryKey: ['bopoi', 'messages'] });
+            syncAdminTablesFromSupabase();
+          }
+          return res;
+        })
+      );
     }
 
     recordAdminAudit(
@@ -7964,14 +8226,18 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setAdminExtraMessages((prev) => prev.map(stripComment));
 
         if (supabase && /^[0-9a-f-]{36}$/i.test(commentId)) {
-          supabase
-            .from('message_comments')
-            .delete()
-            .eq('id', commentId)
-            .then(() => {
-              queryClient.invalidateQueries({ queryKey: ['bopoi', 'messages'] });
-              syncAdminTablesFromSupabase();
-            });
+          trackSupabaseMutation(
+            'admin_delete_message_comment',
+            Promise.resolve(
+              supabase.from('message_comments').delete().eq('id', commentId)
+            ).then((res) => {
+              if (!res.error) {
+                queryClient.invalidateQueries({ queryKey: ['bopoi', 'messages'] });
+                syncAdminTablesFromSupabase();
+              }
+              return res;
+            })
+          );
         }
 
         recordAdminAudit(
@@ -8009,13 +8275,17 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
 
         if (supabase && targetAnswer?.id && /^[0-9a-f-]{36}$/i.test(targetAnswer.id)) {
-          supabase
-            .from('message_answers')
-            .delete()
-            .eq('id', targetAnswer.id)
-            .then(() => {
-              queryClient.invalidateQueries({ queryKey: ['bopoi', 'answers'] });
-            });
+          trackSupabaseMutation(
+            'admin_delete_message_answer',
+            Promise.resolve(
+              supabase.from('message_answers').delete().eq('id', targetAnswer.id)
+            ).then((res) => {
+              if (!res.error) {
+                queryClient.invalidateQueries({ queryKey: ['bopoi', 'answers'] });
+              }
+              return res;
+            })
+          );
         }
 
         recordAdminAudit(
@@ -8159,26 +8429,36 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? serializeReportCaseEnvelope(resolvedReportSnapshot)
           : options?.adminNotes || null;
 
-        if (typeof fetch !== 'undefined' && !isApiRouteUnavailable('/api/reports/resolve')) {
+        if (typeof fetch !== 'undefined' && !isNavigatorOffline() && !isApiRouteUnavailable('/api/reports/resolve')) {
           getSupabaseAuthHeaders()
             .then((authHeaders) =>
-              fetch('/api/reports/resolve', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', ...authHeaders },
-                body: JSON.stringify({
-                  reportId,
-                  status,
-                  systemMessage: sysMsg,
-                  adminNotes: options?.adminNotes,
-                  fullReport: resolvedReportSnapshot || targetReport,
-                }),
-              })
+              resilientFetch(
+                '/api/reports/resolve',
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', ...authHeaders },
+                  body: JSON.stringify({
+                    reportId,
+                    status,
+                    systemMessage: sysMsg,
+                    adminNotes: options?.adminNotes,
+                    fullReport: resolvedReportSnapshot || targetReport,
+                  }),
+                },
+                { timeoutMs: 12000 }
+              )
             )
             .then((res) => {
               markApiRouteUnavailable('/api/reports/resolve', res.status);
+              if (res.status === 429) {
+                showToast(res.error || 'Rate limited while resolving report.', 'error');
+              }
               broadcastReportSync();
             })
-            .catch(() => broadcastReportSync());
+            .catch((err) => {
+              logClientWarn('resolve_report_api', err);
+              broadcastReportSync();
+            });
         } else {
           broadcastReportSync();
         }
@@ -8407,6 +8687,11 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return Array.from(map.values()).sort((a, b) => b.createdTimestamp - a.createdTimestamp);
   }, [allMessages, adminExtraMessages]);
 
+  const sentMessages = React.useMemo(
+    () => allMessages.filter((m) => sentMessageIds.includes(m.id)),
+    [allMessages, sentMessageIds]
+  );
+
   const resetToDemo = () => {
     queryClient.invalidateQueries({ queryKey: ['bopoi'], refetchType: 'active' });
     syncAdminTablesFromSupabase();
@@ -8489,7 +8774,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         markConvoAsRead,
         lastSentMessageId,
         setLastSentMessageId,
-        sentMessages: allMessages.filter((m) => sentMessageIds.includes(m.id)),
+        sentMessages,
         sentMessageIds,
         socialPosts,
         rooms,

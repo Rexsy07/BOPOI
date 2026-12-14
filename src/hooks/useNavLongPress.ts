@@ -1,5 +1,6 @@
 import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { StartupNavView } from '../types/index.ts';
+import { logClientWarn } from '../lib/clientNetwork.ts';
 
 interface UseNavLongPressOptions {
   delayMs?: number;
@@ -69,8 +70,8 @@ export function useNavLongPress({
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
         navigator.vibrate(14);
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('nav_long_press_vibrate', err);
     }
     onTriggerRef.current();
   }, [clearTimer, scheduleTriggerGuardReset]);

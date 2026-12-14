@@ -8,6 +8,7 @@ import {
   Clock,
 } from 'lucide-react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
+import { logClientWarn } from '../../lib/clientNetwork.ts';
 import {
   searchAndRankPosts,
   searchAndRankRooms,
@@ -53,7 +54,8 @@ export const GlobalSearchModal: React.FC = () => {
       const saved = localStorage.getItem('bopoi_recent_searches');
       const parsed = saved ? JSON.parse(saved) : [];
       return Array.isArray(parsed) ? parsed.slice(0, 5) : [];
-    } catch {
+    } catch (err) {
+      logClientWarn('search_load_recent', err);
       return [];
     }
   });
@@ -66,8 +68,8 @@ export const GlobalSearchModal: React.FC = () => {
       const next = [clean, ...prev.filter((s) => s.toLowerCase() !== clean.toLowerCase())].slice(0, 5);
       try {
         localStorage.setItem('bopoi_recent_searches', JSON.stringify(next));
-      } catch {
-        // ignore
+      } catch (err) {
+        logClientWarn('search_save_recent', err);
       }
       return next;
     });
@@ -77,17 +79,17 @@ export const GlobalSearchModal: React.FC = () => {
     setRecentSearches([]);
     try {
       localStorage.removeItem('bopoi_recent_searches');
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('search_clear_recent', err);
     }
   };
 
   useEffect(() => {
-    if (isSearchModalOpen) {
-      setTimeout(() => {
-        inputRef.current?.focus();
-      }, 60);
-    }
+    if (!isSearchModalOpen) return;
+    const timer = setTimeout(() => {
+      inputRef.current?.focus();
+    }, 60);
+    return () => clearTimeout(timer);
   }, [isSearchModalOpen]);
 
   // Global keyboard shortcuts (Cmd/Ctrl + K, '/', or Escape)

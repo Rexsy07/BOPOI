@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { toPng } from 'html-to-image';
 import {
   Download,
@@ -13,6 +13,7 @@ import { BopoiLogo } from '../brand/BopoiLogo.tsx';
 import { SparklePolishIcon } from '../brand/icons/index.ts';
 import { CampusCharacterAvatar, getCharacterSvgDataUri } from '../brand/character/index.ts';
 import { useBopoi } from '../../context/BopoiContext.tsx';
+import { logClientWarn } from '../../lib/clientNetwork.ts';
 import logoPhotoUrl from '../../assets/images/7B5FF243-F4C9-4FF2-8465-1925644E0468.jpeg';
 
 export type CardThemeId = 'royal' | 'sunset' | 'midnight' | 'emerald';
@@ -97,7 +98,14 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
   onShareComplete,
 }) => {
   const cardRef = useRef<HTMLDivElement | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [selectedThemeId, setSelectedThemeId] = useState<CardThemeId>('royal');
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
   const [isExporting, setIsExporting] = useState(false);
   const [copySuccess, setCopySuccess] = useState(false);
 
@@ -516,8 +524,8 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
         if (exactDataUrl && exactDataUrl.startsWith('data:image/png')) {
           return exactDataUrl;
         }
-      } catch {
-        // Fallback to canvas renderer if DOM capture fails
+      } catch (err) {
+        logClientWarn('share_card_dom_to_png', err);
       }
     }
     return generateCanvasFallback();
@@ -536,7 +544,8 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
       link.click();
       document.body.removeChild(link);
       if (onShareComplete) onShareComplete();
-    } catch {
+    } catch (err) {
+      logClientWarn('share_card_download', err);
       const fallbackUrl = generateCanvasFallback();
       if (!fallbackUrl) return;
       const link = document.createElement('a');
@@ -564,11 +573,12 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
             new ClipboardItem({ 'image/png': blob }),
           ]);
           setCopySuccess(true);
-          setTimeout(() => setCopySuccess(false), 2500);
+          if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = setTimeout(() => setCopySuccess(false), 2500);
           if (onShareComplete) onShareComplete();
           return;
-        } catch {
-          // Clipboard write failed or restricted by browser permissions, fallback to direct file download
+        } catch (err) {
+          logClientWarn('share_card_clipboard_write', err);
         }
       }
       // Direct file download fallback
@@ -579,7 +589,8 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
       link.click();
       document.body.removeChild(link);
       if (onShareComplete) onShareComplete();
-    } catch {
+    } catch (err) {
+      logClientWarn('share_card_copy_image', err);
       await handleDownload();
     } finally {
       setIsExporting(false);
@@ -597,8 +608,11 @@ export const ShareCardCanvas: React.FC<ShareCardCanvasProps> = ({
           url: askUrl,
         });
         if (onShareComplete) onShareComplete();
-      } catch {
-        handleDownload();
+      } catch (err) {
+        if (!(err instanceof Error && err.name === 'AbortError')) {
+          logClientWarn('share_card_web_share', err);
+          handleDownload();
+        }
       }
     } else {
       handleDownload();

@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
+import { logClientWarn } from '../../lib/clientNetwork.ts';
 import {
   UserProfile,
   SocialPost,
@@ -304,7 +305,8 @@ export const AdminConsoleView: React.FC = () => {
       setCopiedSql(true);
       showToast('Admin SQL migration script copied!', 'success');
       setTimeout(() => setCopiedSql(false), 2500);
-    } catch {
+    } catch (err) {
+      logClientWarn('admin_copy_sql', err);
       showToast('Failed to copy SQL script', 'error');
     }
   };

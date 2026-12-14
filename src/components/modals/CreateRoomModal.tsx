@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
 import {
   X,
@@ -17,6 +17,7 @@ import { RoomIconStudioPicker } from './RoomIconStudioPicker.tsx';
 import { parseRoomIcon } from '../../utils/roomIconConfig.ts';
 import { HashtagPicker } from '../ui/HashtagPicker.tsx';
 import { computeTrendingHashtags } from '../../utils/hashtags.ts';
+import { logClientWarn } from '../../lib/clientNetwork.ts';
 
 const CATEGORY_OPTIONS = [
   'Banter & Hot Takes',
@@ -64,6 +65,15 @@ export const CreateRoomModal: React.FC = () => {
   const [isAnonymousOnly] = useState(true);
 
   const [roomStage, setRoomStage] = useState<'idle' | 'creating' | 'confirmed'>('idle');
+  const submittingRef = useRef(false);
+  const timersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+
+  useEffect(() => {
+    return () => {
+      timersRef.current.forEach((t) => clearTimeout(t));
+      timersRef.current = [];
+    };
+  }, []);
 
   const trendingTags = useMemo(
     () => computeTrendingHashtags(socialPosts, rooms, 8).map((t) => t.tag),
@@ -71,7 +81,7 @@ export const CreateRoomModal: React.FC = () => {
   );
 
   const handleClose = () => {
-    if (roomStage === 'creating') return;
+    if (submittingRef.current || roomStage === 'creating') return;
     setRoomStage('idle');
     setRoomTags([]);
     setIsCreateRoomModalOpen(false);
@@ -85,8 +95,8 @@ export const CreateRoomModal: React.FC = () => {
         setName(prefill.slice(0, 45));
         sessionStorage.removeItem('bopoi_prefill_room_name');
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('create_room_read_prefill', err);
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -116,7 +126,7 @@ export const CreateRoomModal: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (roomStage !== 'idle') return;
+    if (submittingRef.current || roomStage !== 'idle') return;
     if (!name.trim()) {
       showToast('Please enter a room name', 'error');
       return;
@@ -130,29 +140,36 @@ export const CreateRoomModal: React.FC = () => {
       return;
     }
 
+    submittingRef.current = true;
     setRoomStage('creating');
-    setTimeout(() => {
+    const t1 = setTimeout(() => {
       setRoomStage('confirmed');
-      setTimeout(() => {
-        createRoom({
-          name: name.trim(),
-          description: description.trim(),
-          category,
-          iconEmoji,
-          iconBg,
-          creatorAlias: creatorAlias.trim() || 'Anonymous Founder',
-          starterMessage: starterMessage.trim() || undefined,
-          isAnonymousOnly,
-          tags: Array.from(new Set([category, ...roomTags, 'AnonymousRoom'])),
-        });
-        setRoomStage('idle');
-        setName('');
-        setDescription('');
-        setStarterMessage('');
-        setRoomTags([]);
-        setIsCreateRoomModalOpen(false);
+      const t2 = setTimeout(() => {
+        try {
+          createRoom({
+            name: name.trim(),
+            description: description.trim(),
+            category,
+            iconEmoji,
+            iconBg,
+            creatorAlias: creatorAlias.trim() || 'Anonymous Founder',
+            starterMessage: starterMessage.trim() || undefined,
+            isAnonymousOnly,
+            tags: Array.from(new Set([category, ...roomTags, 'AnonymousRoom'])),
+          });
+        } finally {
+          submittingRef.current = false;
+          setRoomStage('idle');
+          setName('');
+          setDescription('');
+          setStarterMessage('');
+          setRoomTags([]);
+          setIsCreateRoomModalOpen(false);
+        }
       }, 480);
+      timersRef.current.push(t2);
     }, 420);
+    timersRef.current.push(t1);
   };
 
   return (

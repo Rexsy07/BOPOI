@@ -19,6 +19,7 @@ import {
   safeRemoveItem,
   safeReadString,
 } from './safeStorage.ts';
+import { logClientWarn } from '../lib/clientNetwork.ts';
 
 export type ConnectionStatus = 'connected' | 'reconnecting' | 'connecting';
 
@@ -95,8 +96,8 @@ export function purgeLegacyMockStorageOnce(): void {
     ];
     keysToClear.forEach((k) => safeRemoveItem(k));
     safeWriteString(REAL_DB_CLEANUP_VERSION_KEY, 'true');
-  } catch {
-    // ignore
+  } catch (err) {
+    logClientWarn('realtime_purge_legacy_storage', err);
   }
 }
 
@@ -221,7 +222,8 @@ class RealtimeWebSocketManager {
         };
       }
       this.setStatus('connected');
-    } catch {
+    } catch (err) {
+      logClientWarn('realtime_init_broadcast_channel', err);
       this.scheduleReconnect();
     }
   }
@@ -342,7 +344,8 @@ class RealtimeWebSocketManager {
     };
     try {
       this.channel?.postMessage(packet);
-    } catch {
+    } catch (err) {
+      logClientWarn('realtime_publish_packet', err, { type });
       this.scheduleReconnect();
     }
   }

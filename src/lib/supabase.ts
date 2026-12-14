@@ -80,15 +80,36 @@ export {
 };
 export type { TwoTowerPostSignal, DynamicTrendingTopic, DiscoverTopicDefinition };
 
-const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
-const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() || '';
+import { clientEnv } from './clientEnv.ts';
+import {
+  ADMIN_AUDIT_LOG_COLUMNS,
+  CAMPUS_ANNOUNCEMENT_COLUMNS,
+  COMMUNITY_ROOM_CORE_COLUMNS,
+  COMMUNITY_ROOM_EXTENDED_COLUMNS,
+  createTimeoutSupabaseFetch,
+  fetchWithTimeout,
+  isMissingColumnError,
+  logSupabaseWarn,
+  MESSAGE_ANSWER_COLUMNS,
+  MODERATION_REPORT_CORE_COLUMNS,
+  MODERATION_REPORT_EXTENDED_COLUMNS,
+  NOTIFICATION_COLUMNS,
+  PLATFORM_SETTINGS_COLUMNS,
+  POLL_OPTION_COLUMNS,
+  POST_COMMENT_COLUMNS,
+  PUBLIC_PROFILE_CORE_COLUMNS,
+  PUBLIC_PROFILE_EXTENDED_COLUMNS,
+  ROOM_MESSAGE_COLUMNS,
+  ROOM_PERSONA_COLUMNS,
+  runSupabaseRead,
+  SOCIAL_POST_CORE_COLUMNS,
+  SOCIAL_POST_EXTENDED_COLUMNS,
+} from './supabaseResilience.ts';
 
-export const isSupabaseConfigured = Boolean(
-  supabaseUrl &&
-    supabaseAnonKey &&
-    supabaseUrl.startsWith('http') &&
-    !supabaseUrl.includes('your-project-ref')
-);
+const supabaseUrl = clientEnv.supabaseUrl;
+const supabaseAnonKey = clientEnv.supabaseAnonKey;
+
+export const isSupabaseConfigured = clientEnv.isSupabaseConfigured;
 
 export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey, {
@@ -96,6 +117,9 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
         persistSession: true,
         autoRefreshToken: true,
         detectSessionInUrl: true,
+      },
+      global: {
+        fetch: createTimeoutSupabaseFetch(12_000),
       },
       realtime: {
         params: {
@@ -163,8 +187,8 @@ export function hasStoredSupabaseAuthToken(): boolean {
         }
       }
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    logSupabaseWarn('read_stored_auth_token', err);
   }
   return false;
 }
@@ -184,7 +208,8 @@ export async function getCoalescedSession(): Promise<{
       cachedSessionInitialized = true;
       return s;
     })
-    .catch(() => {
+    .catch((err) => {
+      logSupabaseWarn('get_coalesced_session', err);
       cachedAccessToken = null;
       cachedSessionUserId = null;
       cachedSessionInitialized = true;
@@ -245,7 +270,8 @@ export function getOrCreateAnonymousSenderToken(): string {
     const token = `anon_${secureRandom}`;
     localStorage.setItem(SENDER_TOKEN_STORAGE_KEY, token);
     return token;
-  } catch {
+  } catch (err) {
+    logSupabaseWarn('anon_sender_token_storage', err);
     const fallbackHex = Array.from({ length: 24 }, () =>
       Math.floor(Math.random() * 16).toString(16)
     ).join('');
@@ -270,7 +296,8 @@ function readJsonMap<T>(key: string): Record<string, T> {
   try {
     const raw = localStorage.getItem(key);
     return raw ? JSON.parse(raw) : {};
-  } catch {
+  } catch (err) {
+    logSupabaseWarn('read_json_map', err, { key });
     return {};
   }
 }
@@ -279,8 +306,8 @@ function writeJsonMap<T>(key: string, map: Record<string, T>): void {
   if (typeof window === 'undefined') return;
   try {
     localStorage.setItem(key, JSON.stringify(map));
-  } catch {
-    // ignore
+  } catch (err) {
+    logSupabaseWarn('write_json_map', err, { key });
   }
 }
 
@@ -290,7 +317,8 @@ function readStringSet(key: string): Set<string> {
     const raw = localStorage.getItem(key);
     const arr = raw ? JSON.parse(raw) : [];
     return new Set(Array.isArray(arr) ? arr : []);
-  } catch {
+  } catch (err) {
+    logSupabaseWarn('read_string_set', err, { key });
     return new Set();
   }
 }
@@ -303,8 +331,8 @@ function addToStringSet(key: string, values: string[]): void {
   });
   try {
     localStorage.setItem(key, JSON.stringify(Array.from(set)));
-  } catch {
-    // ignore
+  } catch (err) {
+    logSupabaseWarn('add_string_set', err, { key });
   }
 }
 
@@ -314,8 +342,8 @@ function removeFromStringSet(key: string, values: string[]): void {
   values.forEach((v) => set.delete(v));
   try {
     localStorage.setItem(key, JSON.stringify(Array.from(set)));
-  } catch {
-    // ignore
+  } catch (err) {
+    logSupabaseWarn('remove_string_set', err, { key });
   }
 }
 
@@ -340,7 +368,8 @@ export function getAdminCreatedUsers(): UserProfile[] {
     const raw = localStorage.getItem(ADMIN_CREATED_USERS_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed : [];
-  } catch {
+  } catch (err) {
+    logSupabaseWarn('get_admin_created_users', err);
     return [];
   }
 }
@@ -352,8 +381,8 @@ export function saveAdminCreatedUser(newUser: UserProfile): void {
   );
   try {
     localStorage.setItem(ADMIN_CREATED_USERS_KEY, JSON.stringify([newUser, ...existing]));
-  } catch {
-    // ignore
+  } catch (err) {
+    logSupabaseWarn('save_admin_created_user', err);
   }
   removeFromStringSet(ADMIN_DELETED_USERS_KEY, [
     newUser.id,
@@ -371,8 +400,8 @@ export function markAdminDeletedUser(keys: string[]): void {
     );
     try {
       localStorage.setItem(ADMIN_CREATED_USERS_KEY, JSON.stringify(remaining));
-    } catch {
-      // ignore
+    } catch (err) {
+      logSupabaseWarn('mark_admin_deleted_user', err);
     }
   }
 }
@@ -463,8 +492,8 @@ export async function uploadRoomIconToSupabaseStorage(
         return `img:${pubData.publicUrl}`;
       }
     }
-  } catch {
-    // Fallback to compact data URL below
+  } catch (err) {
+    logSupabaseWarn('upload_room_icon_storage', err);
   }
 
   return raw.startsWith('img:') ? raw : `img:${raw}`;
@@ -509,8 +538,8 @@ export async function persistRoomIconToDatabase(params: {
         if (!rpcErr && rpcOk !== false) {
           persistedToDb = true;
         }
-      } catch {
-        // RPC may not be installed yet; continue to direct update
+      } catch (err) {
+        logSupabaseWarn('room_icon_rpc_fallback', err);
       }
     }
 
@@ -529,8 +558,8 @@ export async function persistRoomIconToDatabase(params: {
         if (!updateErr && Array.isArray(updatedRows) && updatedRows.length > 0) {
           persistedToDb = true;
         }
-      } catch {
-        // continue
+      } catch (err) {
+        logSupabaseWarn('room_icon_direct_update', err);
       }
     }
 
@@ -549,8 +578,8 @@ export async function persistRoomIconToDatabase(params: {
         if (!byNameErr && Array.isArray(byNameRows) && byNameRows.length > 0) {
           persistedToDb = true;
         }
-      } catch {
-        // continue
+      } catch (err) {
+        logSupabaseWarn('room_icon_name_update', err);
       }
     }
   }
@@ -559,16 +588,20 @@ export async function persistRoomIconToDatabase(params: {
   if (!persistedToDb && typeof window !== 'undefined' && !isApiRouteUnavailable('/api/rooms/sync-icon')) {
     try {
       const authHeaders = await getSupabaseAuthHeaders();
-      const res = await fetch('/api/rooms/sync-icon', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({
-          roomId: params.roomId,
-          roomName: params.roomName,
-          iconEmoji: finalIconEmoji,
-          iconBg: params.iconBg,
-        }),
-      });
+      const res = await fetchWithTimeout(
+        '/api/rooms/sync-icon',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
+          body: JSON.stringify({
+            roomId: params.roomId,
+            roomName: params.roomName,
+            iconEmoji: finalIconEmoji,
+            iconBg: params.iconBg,
+          }),
+        },
+        8_000
+      );
       markApiRouteUnavailable('/api/rooms/sync-icon', res.status);
       if (res.ok) {
         const json = await res.json();
@@ -576,8 +609,8 @@ export async function persistRoomIconToDatabase(params: {
           persistedToDb = true;
         }
       }
-    } catch {
-      // ignore network error
+    } catch (err) {
+      logSupabaseWarn('room_icon_api_fallback', err);
     }
   }
 
@@ -632,25 +665,38 @@ export async function fetchSupabaseSocialPosts(
   options?: { limit?: number; beforeCreatedAt?: string }
 ): Promise<SocialPost[] | null> {
   if (!supabase) return null;
+  const sb = supabase;
   try {
-    const batchLimit = Math.min(500, Math.max(50, options?.limit || 250));
-    let query = supabase
-      .from('social_posts')
-      .select(
+    const batchLimit = Math.min(300, Math.max(40, options?.limit || 180));
+
+    const runPostQuery = async (columns: string) => {
+      let query = sb
+        .from('social_posts')
+        .select(
+          `
+          ${columns},
+          poll_options (${POLL_OPTION_COLUMNS}),
+          post_comments (${POST_COMMENT_COLUMNS})
         `
-        *,
-        poll_options (*),
-        post_comments (*)
-      `
-      )
-      .order('created_at', { ascending: false })
-      .limit(batchLimit);
+        )
+        .order('created_at', { ascending: false })
+        .order('created_at', { referencedTable: 'post_comments', ascending: true })
+        .limit(batchLimit)
+        .limit(50, { referencedTable: 'post_comments' });
 
-    if (options?.beforeCreatedAt) {
-      query = query.lt('created_at', options.beforeCreatedAt);
-    }
+      if (options?.beforeCreatedAt) {
+        query = query.lt('created_at', options.beforeCreatedAt);
+      }
+      return query;
+    };
 
-    const { data: postsRows, error } = await query;
+    const { data: postsRows, error } = await runSupabaseRead('fetch_social_posts', async () => {
+      const res = await runPostQuery(SOCIAL_POST_EXTENDED_COLUMNS);
+      if (res.error && isMissingColumnError(res.error)) {
+        return runPostQuery(SOCIAL_POST_CORE_COLUMNS);
+      }
+      return res;
+    });
 
     if (error || !postsRows) return null;
 
@@ -669,24 +715,55 @@ export async function fetchSupabaseSocialPosts(
         (!cachedSessionInitialized || !cachedSessionUserId || cachedSessionUserId === currentUserId)
     );
     const effectiveUserId = validUuid ? currentUserId : undefined;
+    const loadedPostIds = postsRows.map((r: any) => String(r.id)).filter(Boolean);
+    const loadedCommentIds = postsRows
+      .flatMap((r: any) => (Array.isArray(r.post_comments) ? r.post_comments : []))
+      .map((c: any) => String(c.id))
+      .filter(Boolean)
+      .slice(0, 500);
     const pollPostIds = postsRows
       .filter((r: any) => r.type === 'poll' && r.id)
       .map((r: any) => String(r.id));
 
     const [userInteractions, allPollVotesRes] = await Promise.all([
-      validUuid
+      validUuid && loadedPostIds.length > 0
         ? Promise.all([
-            supabase.from('post_likes').select('post_id').eq('user_id', effectiveUserId),
-            supabase.from('post_bookmarks').select('post_id').eq('user_id', effectiveUserId),
-            supabase.from('post_comment_likes').select('comment_id').eq('user_id', effectiveUserId),
-            supabase.from('poll_votes').select('post_id, option_id').eq('user_id', effectiveUserId),
+            sb
+              .from('post_likes')
+              .select('post_id')
+              .eq('user_id', effectiveUserId)
+              .in('post_id', loadedPostIds)
+              .limit(500),
+            sb
+              .from('post_bookmarks')
+              .select('post_id')
+              .eq('user_id', effectiveUserId)
+              .in('post_id', loadedPostIds)
+              .limit(500),
+            loadedCommentIds.length > 0
+              ? sb
+                  .from('post_comment_likes')
+                  .select('comment_id')
+                  .eq('user_id', effectiveUserId)
+                  .in('comment_id', loadedCommentIds)
+                  .limit(500)
+              : Promise.resolve({ data: [] as any[], error: null }),
+            pollPostIds.length > 0
+              ? sb
+                  .from('poll_votes')
+                  .select('post_id, option_id')
+                  .eq('user_id', effectiveUserId)
+                  .in('post_id', pollPostIds)
+                  .limit(300)
+              : Promise.resolve({ data: [] as any[], error: null }),
           ])
         : Promise.resolve(null),
       pollPostIds.length > 0
-        ? supabase
+        ? sb
             .from('poll_votes')
             .select('post_id, option_id, user_id')
             .in('post_id', pollPostIds)
+            .limit(2000)
         : Promise.resolve({ data: null, error: null } as any),
     ]);
 
@@ -840,7 +917,8 @@ export async function fetchSupabaseSocialPosts(
           comments: mappedComments,
         };
       });
-  } catch {
+  } catch (err) {
+    logSupabaseWarn('fetch_social_posts', err);
     return null;
   }
 }
@@ -920,8 +998,8 @@ export function decodeSocialPostEnvelope(rawText?: string | null): {
           };
           quotedPostId = String(parsed.id);
         }
-      } catch {
-        // ignore malformed quote token
+      } catch (err) {
+        logSupabaseWarn('decode_post_quote_token', err);
       }
       remaining = quoteMatch[2] || '';
       continue;
@@ -1209,8 +1287,8 @@ export async function uploadRoomMediaFile(
             };
           }
         }
-      } catch {
-        // Try next bucket or server endpoint
+      } catch (err) {
+        logSupabaseWarn('upload_room_media_bucket', err, { bucketName });
       }
     }
   }
@@ -1220,16 +1298,20 @@ export async function uploadRoomMediaFile(
   if (!isApiRouteUnavailable('/api/rooms/upload-media')) {
     try {
       const authHeaders = await getSupabaseAuthHeaders();
-      const res = await fetch('/api/rooms/upload-media', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({
-          dataUrl,
-          mimeType: file.type || (isVideo ? 'video/mp4' : 'image/jpeg'),
-          mediaType,
-          roomId,
-        }),
-      });
+      const res = await fetchWithTimeout(
+        '/api/rooms/upload-media',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
+          body: JSON.stringify({
+            dataUrl,
+            mimeType: file.type || (isVideo ? 'video/mp4' : 'image/jpeg'),
+            mediaType,
+            roomId,
+          }),
+        },
+        20_000
+      );
       markApiRouteUnavailable('/api/rooms/upload-media', res.status);
 
       const contentTypeHeader = res.headers.get('content-type') || '';
@@ -1242,8 +1324,8 @@ export async function uploadRoomMediaFile(
           };
         }
       }
-    } catch {
-      // Fallback to direct client dataUrl if offline
+    } catch (err) {
+      logSupabaseWarn('upload_room_media_api', err);
     }
   }
 
@@ -1258,19 +1340,34 @@ export async function uploadRoomMediaFile(
  */
 export async function fetchSupabaseRooms(currentUserId?: string): Promise<CommunityRoom[] | null> {
   if (!supabase) return null;
+  const sb = supabase;
   try {
-    const { data: roomRows, error } = await supabase
-      .from('community_rooms')
-      .select(
+    const runRoomsQuery = (roomColumns: string) =>
+      sb
+        .from('community_rooms')
+        .select(
+          `
+          ${roomColumns},
+          room_messages (${ROOM_MESSAGE_COLUMNS}),
+          room_assigned_personas (${ROOM_PERSONA_COLUMNS}),
+          room_memberships (user_id),
+          room_presence (user_id, last_seen_at)
         `
-        *,
-        room_messages (*),
-        room_assigned_personas (*),
-        room_memberships (user_id),
-        room_presence (user_id, last_seen_at)
-      `
-      )
-      .order('created_at', { ascending: false });
+        )
+        .order('created_at', { ascending: false })
+        .order('created_at', { referencedTable: 'room_messages', ascending: false })
+        .limit(80)
+        .limit(80, { referencedTable: 'room_messages' })
+        .limit(500, { referencedTable: 'room_memberships' })
+        .limit(200, { referencedTable: 'room_presence' });
+
+    const { data: roomRows, error } = await runSupabaseRead('fetch_community_rooms', async () => {
+      const res = await runRoomsQuery(COMMUNITY_ROOM_EXTENDED_COLUMNS);
+      if (res.error && isMissingColumnError(res.error)) {
+        return runRoomsQuery(COMMUNITY_ROOM_CORE_COLUMNS);
+      }
+      return res;
+    });
 
     if (error || !roomRows) return null;
 
@@ -1279,8 +1376,16 @@ export async function fetchSupabaseRooms(currentUserId?: string): Promise<Commun
     const validUuid = currentUserId && /^[0-9a-f-]{36}$/i.test(currentUserId);
     if (validUuid) {
       const [membersRes, msgLikesRes] = await Promise.all([
-        supabase.from('room_memberships').select('room_id').eq('user_id', currentUserId),
-        supabase.from('room_message_likes').select('message_id').eq('user_id', currentUserId),
+        sb
+          .from('room_memberships')
+          .select('room_id')
+          .eq('user_id', currentUserId)
+          .limit(300),
+        sb
+          .from('room_message_likes')
+          .select('message_id')
+          .eq('user_id', currentUserId)
+          .limit(500),
       ]);
       membersRes.data?.forEach((r: any) => joinedRoomIds.add(r.room_id));
       msgLikesRes.data?.forEach((r: any) => likedRoomMsgIds.add(r.message_id));
@@ -1473,7 +1578,8 @@ export async function fetchSupabaseRooms(currentUserId?: string): Promise<Commun
           assignedPersonas: personasMap,
         };
       });
-  } catch {
+  } catch (err) {
+    logSupabaseWarn('fetch_community_rooms', err);
     return null;
   }
 }
@@ -1483,6 +1589,7 @@ export async function fetchSupabaseRooms(currentUserId?: string): Promise<Commun
  */
 export async function fetchSupabaseMessages(currentUserId?: string): Promise<AnonymousMessage[] | null> {
   if (!supabase) return null;
+  const sb = supabase;
   try {
     const senderToken = getOrCreateAnonymousSenderToken();
     const resultsMap = new Map<string, AnonymousMessage>();
@@ -1490,13 +1597,18 @@ export async function fetchSupabaseMessages(currentUserId?: string): Promise<Ano
 
     const validUuid = currentUserId && /^[0-9a-f-]{36}$/i.test(currentUserId);
     if (validUuid) {
-      const { data: inboxRows } = await supabase
-        .from('anonymous_messages')
-        .select(
-          'id, recipient_user_id, recipient_username, text, is_read, read_at, is_answered, is_reported, report_reason, likes_count, replies_count, reactions, created_at, message_comments (id, message_id, author_name, author_role, author_avatar, is_anonymous, text, likes_count, created_at)'
-        )
-        .or(`recipient_user_id.eq.${currentUserId},sender_user_id.eq.${currentUserId}`)
-        .order('created_at', { ascending: false });
+      const { data: inboxRows } = await runSupabaseRead('fetch_anon_inbox', async () =>
+        sb
+          .from('anonymous_messages')
+          .select(
+            'id, recipient_user_id, recipient_username, text, is_read, read_at, is_answered, is_reported, report_reason, likes_count, replies_count, reactions, created_at, message_comments (id, message_id, author_name, author_role, author_avatar, is_anonymous, text, likes_count, created_at)'
+          )
+          .or(`recipient_user_id.eq.${currentUserId},sender_user_id.eq.${currentUserId}`)
+          .order('created_at', { ascending: false })
+          .order('created_at', { referencedTable: 'message_comments', ascending: true })
+          .limit(120)
+          .limit(50, { referencedTable: 'message_comments' })
+      );
 
       if (Array.isArray(inboxRows)) {
         inboxRows.forEach((row: any) => {
@@ -1584,7 +1696,8 @@ export async function fetchSupabaseMessages(currentUserId?: string): Promise<Ano
     return Array.from(resultsMap.values()).sort(
       (a, b) => b.createdTimestamp - a.createdTimestamp
     );
-  } catch {
+  } catch (err) {
+    logSupabaseWarn('fetch_anon_messages', err);
     return null;
   }
 }
@@ -1594,11 +1707,15 @@ export async function fetchSupabaseMessages(currentUserId?: string): Promise<Ano
  */
 export async function fetchSupabaseAnswers(): Promise<Record<string, MessageAnswer> | null> {
   if (!supabase) return null;
+  const sb = supabase;
   try {
-    const { data, error } = await supabase
-      .from('message_answers')
-      .select('*')
-      .order('created_at', { ascending: false });
+    const { data, error } = await runSupabaseRead('fetch_message_answers', async () =>
+      sb
+        .from('message_answers')
+        .select(MESSAGE_ANSWER_COLUMNS)
+        .order('created_at', { ascending: false })
+        .limit(250)
+    );
 
     if (error || !data) return null;
 
@@ -1620,7 +1737,8 @@ export async function fetchSupabaseAnswers(): Promise<Record<string, MessageAnsw
       };
     });
     return map;
-  } catch {
+  } catch (err) {
+    logSupabaseWarn('fetch_message_answers', err);
     return null;
   }
 }
@@ -1644,7 +1762,8 @@ export function getLocalFollowEdges(): FollowEdge[] {
     if (typeof window === 'undefined') return [];
     const raw = localStorage.getItem(LOCAL_FOLLOW_EDGES_KEY);
     return raw ? JSON.parse(raw) : [];
-  } catch {
+  } catch (err) {
+    logSupabaseWarn('get_local_follow_edges', err);
     return [];
   }
 }
@@ -1653,8 +1772,8 @@ export function saveLocalFollowEdges(edges: FollowEdge[]): void {
   try {
     if (typeof window === 'undefined') return;
     localStorage.setItem(LOCAL_FOLLOW_EDGES_KEY, JSON.stringify(edges));
-  } catch {
-    // ignore
+  } catch (err) {
+    logSupabaseWarn('save_local_follow_edges', err);
   }
 }
 
@@ -1696,12 +1815,22 @@ export async function fetchSupabaseProfiles(
   followEdges: FollowEdge[];
 } | null> {
   if (!supabase) return null;
+  const sb = supabase;
   try {
-    const { data: rows, error } = await supabase
-      .from('profiles')
-      .select('*')
-      .order('followers_count', { ascending: false })
-      .limit(200);
+    const runProfilesQuery = (columns: string) =>
+      sb
+        .from('profiles')
+        .select(columns)
+        .order('followers_count', { ascending: false })
+        .limit(200);
+
+    const { data: rows, error } = await runSupabaseRead('fetch_profiles', async () => {
+      const res = await runProfilesQuery(PUBLIC_PROFILE_EXTENDED_COLUMNS);
+      if (res.error && isMissingColumnError(res.error)) {
+        return runProfilesQuery(PUBLIC_PROFILE_CORE_COLUMNS);
+      }
+      return res;
+    });
 
     if (error || !rows) return null;
 
@@ -1928,7 +2057,8 @@ export async function fetchSupabaseProfiles(
     });
 
     return { profiles, creators, followEdges };
-  } catch {
+  } catch (err) {
+    logSupabaseWarn('fetch_profiles', err);
     return null;
   }
 }
@@ -1938,13 +2068,16 @@ export async function fetchSupabaseProfiles(
  */
 export async function fetchSupabaseNotifications(currentUserId?: string): Promise<AppNotification[] | null> {
   if (!supabase || !currentUserId || !/^[0-9a-f-]{36}$/i.test(currentUserId)) return null;
+  const sb = supabase;
   try {
-    const { data, error } = await supabase
-      .from('notifications')
-      .select('*')
-      .eq('recipient_user_id', currentUserId)
-      .order('created_at', { ascending: false })
-      .limit(40);
+    const { data, error } = await runSupabaseRead('fetch_notifications', async () =>
+      sb
+        .from('notifications')
+        .select(NOTIFICATION_COLUMNS)
+        .eq('recipient_user_id', currentUserId)
+        .order('created_at', { ascending: false })
+        .limit(40)
+    );
 
     if (error || !data) return null;
 
@@ -1963,7 +2096,8 @@ export async function fetchSupabaseNotifications(currentUserId?: string): Promis
       actorAvatar: n.actor_avatar || undefined,
       isAnonymous: Boolean(n.is_anonymous),
     }));
-  } catch {
+  } catch (err) {
+    logSupabaseWarn('fetch_notifications', err);
     return null;
   }
 }
@@ -1982,26 +2116,56 @@ export async function fetchSupabaseAdminData(
   allAnonMessages: AnonymousMessage[];
 } | null> {
   if (!supabase) return null;
+  const sb = supabase;
   try {
     const loadFullAdminTables = Boolean(isAdmin && options?.includeAdminTables);
     const emptyRes = Promise.resolve({ data: [] as any[], error: null as any });
+
+    const fetchReportsAdmin = async () => {
+      const extRes = await sb
+        .from('moderation_reports')
+        .select(MODERATION_REPORT_EXTENDED_COLUMNS)
+        .order('created_at', { ascending: false })
+        .limit(100);
+      if (extRes.error && isMissingColumnError(extRes.error)) {
+        return sb
+          .from('moderation_reports')
+          .select(MODERATION_REPORT_CORE_COLUMNS)
+          .order('created_at', { ascending: false })
+          .limit(100);
+      }
+      return extRes;
+    };
+
     const [reportsRes, annRes, logsRes, settingsRes, anonMsgsRes] = await Promise.all([
+      loadFullAdminTables ? fetchReportsAdmin() : emptyRes,
+      sb
+        .from('campus_announcements')
+        .select(CAMPUS_ANNOUNCEMENT_COLUMNS)
+        .order('created_at', { ascending: false })
+        .limit(50),
       loadFullAdminTables
-        ? supabase.from('moderation_reports').select('*').order('created_at', { ascending: false }).limit(100)
+        ? sb
+            .from('admin_audit_logs')
+            .select(ADMIN_AUDIT_LOG_COLUMNS)
+            .order('created_at', { ascending: false })
+            .limit(100)
         : emptyRes,
-      supabase.from('campus_announcements').select('*').order('created_at', { ascending: false }).limit(50),
+      sb
+        .from('platform_settings')
+        .select(PLATFORM_SETTINGS_COLUMNS)
+        .eq('id', 'global')
+        .maybeSingle(),
       loadFullAdminTables
-        ? supabase.from('admin_audit_logs').select('*').order('created_at', { ascending: false }).limit(100)
-        : emptyRes,
-      supabase.from('platform_settings').select('*').eq('id', 'global').maybeSingle(),
-      loadFullAdminTables
-        ? supabase
+        ? sb
             .from('anonymous_messages')
             .select(
               'id, recipient_user_id, recipient_username, text, is_read, read_at, is_answered, is_reported, report_reason, likes_count, replies_count, reactions, created_at, message_comments (id, message_id, author_name, author_role, author_avatar, is_anonymous, text, likes_count, created_at)'
             )
             .order('created_at', { ascending: false })
+            .order('created_at', { referencedTable: 'message_comments', ascending: true })
             .limit(100)
+            .limit(30, { referencedTable: 'message_comments' })
         : emptyRes,
     ]);
 
@@ -2035,16 +2199,18 @@ export async function fetchSupabaseAdminData(
     ) {
       try {
         const authHeaders = await getSupabaseAuthHeaders();
-        const resp = await fetch('/api/reports?isAdmin=true', {
-          headers: authHeaders,
-        });
+        const resp = await fetchWithTimeout(
+          '/api/reports?isAdmin=true',
+          { headers: authHeaders },
+          8_000
+        );
         markApiRouteUnavailable('/api/reports', resp.status);
         if (resp.ok) {
           const json = await resp.json();
           if (Array.isArray(json?.reports)) serverReports = json.reports;
         }
-      } catch {
-        // Ignore if server API unavailable
+      } catch (err) {
+        logSupabaseWarn('fetch_admin_reports_api', err);
       }
     }
 
@@ -2132,7 +2298,8 @@ export async function fetchSupabaseAdminData(
       platformSettings,
       allAnonMessages,
     };
-  } catch {
+  } catch (err) {
+    logSupabaseWarn('fetch_admin_data', err);
     return null;
   }
 }
@@ -2147,20 +2314,31 @@ export async function fetchUserModerationReports(
   let supabaseReports: ModerationReport[] = [];
   let supabaseQueryOk = false;
   if (supabase && (userId || username)) {
+    const sb = supabase;
     try {
-      let query = supabase
-        .from('moderation_reports')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(80);
+      const runReportsQuery = (columns: string) => {
+        let query = sb
+          .from('moderation_reports')
+          .select(columns)
+          .order('created_at', { ascending: false })
+          .limit(80);
 
-      if (userId && /^[0-9a-f-]{36}$/i.test(userId)) {
-        query = query.eq('reporter_user_id', userId);
-      } else if (username) {
-        query = query.ilike('reporter_username', username);
-      }
+        if (userId && /^[0-9a-f-]{36}$/i.test(userId)) {
+          query = query.eq('reporter_user_id', userId);
+        } else if (username) {
+          query = query.ilike('reporter_username', username);
+        }
+        return query;
+      };
 
-      const { data, error } = await query;
+      const { data, error } = await runSupabaseRead('fetch_user_reports', async () => {
+        const res = await runReportsQuery(MODERATION_REPORT_EXTENDED_COLUMNS);
+        if (res.error && isMissingColumnError(res.error)) {
+          return runReportsQuery(MODERATION_REPORT_CORE_COLUMNS);
+        }
+        return res;
+      });
+
       if (!error) {
         supabaseQueryOk = true;
       }
@@ -2186,8 +2364,8 @@ export async function fetchUserModerationReports(
           };
         });
       }
-    } catch {
-      // Fall back cleanly
+    } catch (err) {
+      logSupabaseWarn('fetch_user_reports', err);
     }
   }
 
@@ -2203,9 +2381,11 @@ export async function fetchUserModerationReports(
       if (userId) qs.set('userId', userId);
       if (username) qs.set('username', username);
       const authHeaders = await getSupabaseAuthHeaders();
-      const resp = await fetch(`/api/reports?${qs.toString()}`, {
-        headers: authHeaders,
-      });
+      const resp = await fetchWithTimeout(
+        `/api/reports?${qs.toString()}`,
+        { headers: authHeaders },
+        8_000
+      );
       markApiRouteUnavailable('/api/reports', resp.status);
       if (resp.ok) {
         const json = await resp.json();
@@ -2213,8 +2393,8 @@ export async function fetchUserModerationReports(
           serverReports = json.reports;
         }
       }
-    } catch {
-      // Ignore network errors
+    } catch (err) {
+      logSupabaseWarn('fetch_user_reports_api', err);
     }
   }
 
@@ -2282,8 +2462,8 @@ export function subscribeToSupabaseRealtime(
     if (previousChannel) {
       try {
         supabase.removeChannel(previousChannel);
-      } catch {
-        // ignore stale channel cleanup errors
+      } catch (err) {
+        logSupabaseWarn('realtime_remove_previous_channel', err);
       }
     }
 
@@ -2359,8 +2539,8 @@ export function subscribeToSupabaseRealtime(
     if (ch && supabase) {
       try {
         supabase.removeChannel(ch);
-      } catch {
-        // ignore
+      } catch (err) {
+        logSupabaseWarn('realtime_dispose_channel', err);
       }
     }
   };

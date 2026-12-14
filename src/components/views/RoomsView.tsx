@@ -2,6 +2,7 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
 import { CommunityRoom, RoomActiveMember } from '../../types/index.ts';
 import { searchAndRankRooms } from '../../lib/supabase.ts';
+import { logClientWarn } from '../../lib/clientNetwork.ts';
 import {
   ChevronLeft,
   ChevronRight,
@@ -62,7 +63,8 @@ function loadLastSeenMap(): Record<string, number> {
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
+  } catch (err) {
+    logClientWarn('rooms_load_last_seen', err);
     return {};
   }
 }
@@ -73,8 +75,8 @@ function saveLastSeenRoom(roomId: string, ts: number) {
     const map = loadLastSeenMap();
     map[roomId] = ts;
     localStorage.setItem(LAST_SEEN_STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    // ignore
+  } catch (err) {
+    logClientWarn('rooms_save_last_seen', err);
   }
 }
 
@@ -395,8 +397,8 @@ export const RoomsView: React.FC = () => {
       if (cleanTopic) {
         sessionStorage.setItem('bopoi_prefill_room_name', cleanTopic);
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('rooms_prefill_session_storage', err);
     }
     setIsCreateRoomModalOpen(true);
   };

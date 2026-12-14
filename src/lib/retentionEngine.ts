@@ -7,6 +7,11 @@ import {
   AnonymousMessage,
 } from '../types/index.ts';
 import { FollowEdge, getSupabaseAuthHeaders } from './supabase.ts';
+import {
+  fetchWithTimeout,
+  logSupabaseWarn,
+  runSupabaseRead,
+} from './supabaseResilience.ts';
 
 export interface PostCandidate {
   id: string;
@@ -83,7 +88,8 @@ function readLocalBanditMap(): Record<string, PostBanditMetrics> {
     if (typeof window === 'undefined') return {};
     const raw = localStorage.getItem(BANDIT_TELEMETRY_STORAGE_KEY);
     return raw ? JSON.parse(raw) : {};
-  } catch {
+  } catch (err) {
+    logSupabaseWarn('bandit_storage_read', err);
     return {};
   }
 }
@@ -92,8 +98,8 @@ function writeLocalBanditMap(map: Record<string, PostBanditMetrics>): void {
   try {
     if (typeof window === 'undefined') return;
     localStorage.setItem(BANDIT_TELEMETRY_STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    // ignore storage quota
+  } catch (err) {
+    logSupabaseWarn('bandit_storage_write', err);
   }
 }
 
@@ -186,7 +192,12 @@ export function recordPostBanditInteraction(
         p_is_click: isClick,
         p_dwell_ms: cleanDwell,
       })
-      .then(() => {});
+      .then(
+        ({ error }) => {
+          if (error) logSupabaseWarn('record_post_bandit_telemetry', error);
+        },
+        (err) => logSupabaseWarn('record_post_bandit_telemetry_reject', err)
+      );
   }
 }
 
@@ -205,6 +216,9 @@ const l1TwoTowerCache = new Map<
  * (or server-side 768-dim cosine similarity over candidate posts), and returns per-post
  * neural similarity scores to eliminate client-only heuristic ceilings.
  */
+const aiCooldownUntil = new Map<string, number>();
+const inFlightVectorBackfills = new Map<string, Promise<void>>();
+
 export async function fetchTwoTowerVectorSignals(params: {
   userId: string;
   campus?: string;
@@ -231,32 +245,55 @@ export async function fetchTwoTowerVectorSignals(params: {
     return cached.signals;
   }
 
+  const cooldown = aiCooldownUntil.get('feed-candidates') || 0;
+  if (cooldown > Date.now()) {
+    return {};
+  }
+
   try {
     const authHeaders = await getSupabaseAuthHeaders();
-    const res = await fetch('/api/retention/feed-candidates', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...authHeaders },
-      body: JSON.stringify({
-        userId: params.userId || 'guest',
-        bio: params.bio || '',
-        interestTags: params.interestTags || [],
-        recentEngagedSignals: params.recentEngagedSignals || [],
-        postsSnapshot: (params.postsSnapshot || []).slice(0, 250),
-      }),
-    });
+    const res = await fetchWithTimeout(
+      '/api/retention/feed-candidates',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({
+          userId: params.userId || 'guest',
+          bio: (params.bio || '').slice(0, 500),
+          interestTags: (params.interestTags || []).slice(0, 20),
+          recentEngagedSignals: (params.recentEngagedSignals || []).slice(0, 12),
+          postsSnapshot: (params.postsSnapshot || []).slice(0, 200).map((p) => ({
+            ...p,
+            title: p.title ? p.title.slice(0, 180) : undefined,
+            content: String(p.content || '').slice(0, 2000),
+          })),
+        }),
+      },
+      8_000
+    );
 
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.signals && typeof data.signals === 'object') {
-        l1TwoTowerCache.set(cacheKey, {
-          expiresAt: Date.now() + 60_000,
-          signals: data.signals,
-        });
-        return data.signals as Record<string, TwoTowerPostSignal>;
-      }
+    if (res.status === 429) {
+      const retrySec = Number(res.headers.get('Retry-After')) || 15;
+      aiCooldownUntil.set('feed-candidates', Date.now() + Math.min(60, retrySec) * 1000);
+      logSupabaseWarn('fetch_two_tower_signals', `Rate limited; cooling down ${retrySec}s`);
+      return {};
     }
-  } catch {
-    // Fallback to client context similarity if offline
+
+    if (!res.ok) {
+      logSupabaseWarn('fetch_two_tower_signals', `HTTP ${res.status} from feed-candidates`);
+      return {};
+    }
+
+    const data = await res.json();
+    if (data?.signals && typeof data.signals === 'object') {
+      l1TwoTowerCache.set(cacheKey, {
+        expiresAt: Date.now() + 60_000,
+        signals: data.signals,
+      });
+      return data.signals as Record<string, TwoTowerPostSignal>;
+    }
+  } catch (err) {
+    logSupabaseWarn('fetch_two_tower_signals', err);
   }
 
   return {};
@@ -1990,19 +2027,23 @@ export async function fetchPeopleYouMayKnow(
     // 2. Query Server Redis Caching Layer (`/api/retention/pymk`)
     try {
       const authHeaders = await getSupabaseAuthHeaders();
-      const res = await fetch('/api/retention/pymk', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({
-          userId,
-          username: options?.username,
-          campusId: userCampusId || 'global',
-          interestTags: options?.interestTags || [],
-          edges: options?.edges || [],
-          profiles: options?.profiles || [],
-          forceRefresh: Boolean(options?.forceRefresh),
-        }),
-      });
+      const res = await fetchWithTimeout(
+        '/api/retention/pymk',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
+          body: JSON.stringify({
+            userId,
+            username: options?.username,
+            campusId: userCampusId || 'global',
+            interestTags: options?.interestTags || [],
+            edges: options?.edges || [],
+            profiles: options?.profiles || [],
+            forceRefresh: Boolean(options?.forceRefresh),
+          }),
+        },
+        8_000
+      );
 
       if (res.ok) {
         const data = await res.json();
@@ -2024,19 +2065,20 @@ export async function fetchPeopleYouMayKnow(
           return finalCandidates;
         }
       }
-    } catch {
-      // Fallback to direct Supabase RPC / local graph computation if offline
+    } catch (err) {
+      logSupabaseWarn('fetch_pymk_api', err);
     }
 
     // 3. Direct Supabase RPC fallback (`compute_adamic_adar_candidates`)
     if (supabaseClient && userId && /^[0-9a-f-]{36}$/i.test(userId)) {
       try {
-        const { data: candidateGraph, error: graphErr } = await supabaseClient.rpc(
-          'compute_adamic_adar_candidates',
-          {
-            p_user_id: userId,
-            p_campus_id: userCampusId || '',
-          }
+        const { data: candidateGraph, error: graphErr } = await runSupabaseRead(
+          'compute_adamic_adar_rpc',
+          async () =>
+            supabaseClient.rpc('compute_adamic_adar_candidates', {
+              p_user_id: userId,
+              p_campus_id: userCampusId || '',
+            })
         );
 
         if (!graphErr && Array.isArray(candidateGraph) && candidateGraph.length > 0) {
@@ -2074,8 +2116,8 @@ export async function fetchPeopleYouMayKnow(
           });
           return mapped;
         }
-      } catch {
-        // Fallback to local edge matrix calculation
+      } catch (err) {
+        logSupabaseWarn('compute_adamic_adar_rpc', err);
       }
     }
 
@@ -2261,13 +2303,17 @@ export async function invalidateGraphCacheForUser(
   l1PymkMemoryCache.clear();
   try {
     const authHeaders = await getSupabaseAuthHeaders();
-    await fetch('/api/retention/invalidate-graph', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...authHeaders },
-      body: JSON.stringify({ userId, username }),
-    });
-  } catch {
-    // Non-blocking cache invalidation
+    await fetchWithTimeout(
+      '/api/retention/invalidate-graph',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({ userId, username }),
+      },
+      5_000
+    );
+  } catch (err) {
+    logSupabaseWarn('invalidate_graph_cache', err);
   }
 }
 
@@ -2295,19 +2341,32 @@ export async function executeActivationPipeline(
 
     if (supabaseClient && prefs.selectedTags.length > 0) {
       try {
-        const { data: targetedClusters } = await supabaseClient
-          .from('lookalike_clusters')
-          .select('recommended_creator_ids, recommended_room_ids')
-          .contains('associated_tags', [prefs.selectedTags[0]])
-          .limit(1)
-          .maybeSingle();
+        const { data: targetedClusters } = await runSupabaseRead<{
+          recommended_creator_ids?: string[] | null;
+          recommended_room_ids?: string[] | null;
+        }>(
+          'lookalike_clusters_lookup',
+          async () =>
+            (await supabaseClient
+              .from('lookalike_clusters')
+              .select('recommended_creator_ids, recommended_room_ids')
+              .contains('associated_tags', [prefs.selectedTags[0]])
+              .limit(1)
+              .maybeSingle()) as unknown as {
+              data: {
+                recommended_creator_ids?: string[] | null;
+                recommended_room_ids?: string[] | null;
+              } | null;
+              error: Error | null;
+            }
+        );
 
         if (targetedClusters) {
           creatorsToFollowIds = targetedClusters.recommended_creator_ids || [];
           roomsToJoinIds = targetedClusters.recommended_room_ids || [];
         }
-      } catch {
-        // Fallback to interest-based creator & room matching below
+      } catch (err) {
+        logSupabaseWarn('lookalike_clusters_lookup', err);
       }
     }
 
@@ -2405,7 +2464,14 @@ export async function executeActivationPipeline(
         );
       });
 
-      await Promise.allSettled(mutations);
+      const settled = await Promise.allSettled(mutations);
+      settled.forEach((item, idx) => {
+        if (item.status === 'rejected') {
+          logSupabaseWarn('activation_pipeline_mutation', item.reason, { index: idx });
+        } else if (item.value?.error) {
+          logSupabaseWarn('activation_pipeline_mutation_error', item.value.error, { index: idx });
+        }
+      });
     }
 
     return {
@@ -2416,7 +2482,7 @@ export async function executeActivationPipeline(
       seededIcebreakers,
     };
   } catch (pipelineFailure) {
-    console.error('Critical error executing cold start activation engine:', pipelineFailure);
+    logSupabaseWarn('cold_start_activation_pipeline', pipelineFailure);
     return {
       success: false,
       initializedRooms: 0,
@@ -2440,14 +2506,65 @@ export async function triggerPostVectorGeneration(params: {
   hashtags?: string[];
   authorCampus?: string;
 }): Promise<void> {
-  try {
-    const authHeaders = await getSupabaseAuthHeaders();
-    await fetch('/api/edge/vector-listener', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...authHeaders },
-      body: JSON.stringify(params),
-    });
-  } catch {
-    // Non-blocking background edge trigger
+  const cleanPostId = String(params.postId || '').trim();
+  if (!cleanPostId) return;
+
+  const cooldown = aiCooldownUntil.get('vector-listener') || 0;
+  if (cooldown > Date.now()) {
+    return;
   }
+
+  const existing = inFlightVectorBackfills.get(cleanPostId);
+  if (existing) {
+    return existing;
+  }
+
+  const run = (async () => {
+    try {
+      const authHeaders = await getSupabaseAuthHeaders();
+      const res = await fetchWithTimeout(
+        '/api/edge/vector-listener',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders },
+          body: JSON.stringify({
+            ...params,
+            postId: cleanPostId,
+            title: params.title ? params.title.slice(0, 180) : undefined,
+            content: String(params.content || '').slice(0, 2000),
+          }),
+        },
+        7_000
+      );
+
+      if (res.status === 429) {
+        const retrySec = Number(res.headers.get('Retry-After')) || 15;
+        aiCooldownUntil.set('vector-listener', Date.now() + Math.min(60, retrySec) * 1000);
+        logSupabaseWarn('trigger_post_vector', `Vector listener rate-limited; cooling down ${retrySec}s`);
+        return;
+      }
+
+      if (!res.ok) {
+        logSupabaseWarn('trigger_post_vector', `Vector listener HTTP ${res.status}`);
+        return;
+      }
+
+      const payload = (await res.json().catch((err) => {
+        logSupabaseWarn('trigger_post_vector_json', err);
+        return null;
+      })) as { aiStatus?: string; aiError?: string } | null;
+      if (payload?.aiStatus && payload.aiStatus !== 'ok' && payload.aiStatus !== 'cache_hit') {
+        logSupabaseWarn('trigger_post_vector', `AI fallback (${payload.aiStatus})`, {
+          detail: payload.aiError,
+        });
+      }
+    } catch (err) {
+      logSupabaseWarn('trigger_post_vector', err);
+    } finally {
+      inFlightVectorBackfills.delete(cleanPostId);
+    }
+  })();
+
+  inFlightVectorBackfills.set(cleanPostId, run);
+  return run;
 }

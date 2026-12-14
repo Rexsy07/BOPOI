@@ -35,6 +35,7 @@ import {
   buildMentionCandidates,
   useMentionAutocomplete,
 } from '../../hooks/useMentionAutocomplete.ts';
+import { logClientWarn } from '../../lib/clientNetwork.ts';
 
 interface FeedPostRowProps {
   post: SocialPost;
@@ -205,11 +206,15 @@ export const FeedPostRow: React.FC<FeedPostRowProps> = ({
     ? isFollowingUser(post.authorUsername)
     : false;
 
+  const inlineReplyLockRef = useRef(false);
+
   const handleCopyPostLink = (e: React.MouseEvent) => {
     e.stopPropagation();
     const url = `${window.location.origin}/?post=${post.id}#post-${post.id}`;
     if (navigator.clipboard) {
-      navigator.clipboard.writeText(url).catch(() => {});
+      navigator.clipboard.writeText(url).catch((err) => {
+        logClientWarn('feed_post_clipboard_copy', err);
+      });
     }
     showToast('Post link copied to clipboard!', 'success');
     setMenuOpen(false);
@@ -296,6 +301,7 @@ export const FeedPostRow: React.FC<FeedPostRowProps> = ({
 
   const handleInlineReplySubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (inlineReplyLockRef.current) return;
     if (!isLoggedIn) {
       showToast('Sign in to reply to campus posts.', 'info');
       setActiveView('profile');
@@ -303,11 +309,15 @@ export const FeedPostRow: React.FC<FeedPostRowProps> = ({
     }
     const clean = inlineReplyText.trim();
     if (!clean) return;
+    inlineReplyLockRef.current = true;
     addPostComment(post.id, clean, undefined, undefined, inlineReplyAnon);
     setInlineReplyText('');
     setInlineReplyAnon(false);
     setInlineReplyOpen(false);
     inlineMention.reset();
+    setTimeout(() => {
+      inlineReplyLockRef.current = false;
+    }, 350);
   };
 
   return (

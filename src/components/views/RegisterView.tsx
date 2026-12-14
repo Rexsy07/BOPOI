@@ -31,6 +31,7 @@ import {
   CHARACTER_PRESETS,
 } from '../brand/character/index.ts';
 import { BopoiSearchIcon, SearchEmptyIcon } from '../brand/icons/index.ts';
+import { logClientWarn } from '../../lib/clientNetwork.ts';
 
 export const CAMPUS_OPTIONS = [
   {
@@ -132,8 +133,8 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
             setUsernameStatus('taken');
             return;
           }
-        } catch {
-          // fallback to local check
+        } catch (err) {
+          logClientWarn('register_username_check', err);
         }
       }
       if (!cancelled) {
@@ -161,6 +162,8 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
   const [signupError, setSignupError] = useState<string | null>(null);
 
   const isMountedRef = useRef(true);
+  const signupLockRef = useRef(false);
+  const loginLockRef = useRef(false);
   const commitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingCommitRef = useRef<(() => void) | null>(null);
 
@@ -187,7 +190,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
 
   const handleSignUpSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (loading || signupStage !== 'idle') return;
+    if (signupLockRef.current || loading || signupStage !== 'idle') return;
     setSignupError(null);
     setLoginNotice(null);
     const cleanName = displayName.trim();
@@ -228,6 +231,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
       return;
     }
 
+    signupLockRef.current = true;
     setLoading(true);
     setSignupStage('verifying');
 
@@ -249,6 +253,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
       ]);
 
       if (!isMountedRef.current) {
+        signupLockRef.current = false;
         if (res.success && res.commit) {
           res.commit();
         }
@@ -256,6 +261,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
       }
 
       if (res.requiresEmailConfirmation && optionalEmail) {
+        signupLockRef.current = false;
         setLoading(false);
         setSignupStage('idle');
         setLoginIdentifier(optionalEmail);
@@ -271,6 +277,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
       }
 
       if (!res.success) {
+        signupLockRef.current = false;
         setLoading(false);
         setSignupStage('idle');
         const errText = res.error || 'Unable to create account. Please check your details.';
@@ -288,6 +295,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
       setSignupStage('confirmed');
 
       const commitFn = () => {
+        signupLockRef.current = false;
         if (isMountedRef.current) {
           setLoading(false);
         }
@@ -308,6 +316,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
         }
       }, 600);
     } catch (err) {
+      signupLockRef.current = false;
       if (!isMountedRef.current) return;
       setLoading(false);
       setSignupStage('idle');
@@ -322,7 +331,8 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (loginStage !== 'idle') return;
+    if (loginLockRef.current || loginStage !== 'idle') return;
+    loginLockRef.current = true;
     setLoginError(null);
     setLoginNotice(null);
     setLoginStage('verifying');
@@ -334,6 +344,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
       ]);
 
       if (!isMountedRef.current) {
+        loginLockRef.current = false;
         if (res.success && res.commit) {
           res.commit();
         }
@@ -341,6 +352,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
       }
 
       if (!res.success) {
+        loginLockRef.current = false;
         setLoginStage('idle');
         setLoginError(res.error || 'Unable to sign in. Please check your credentials.');
         return;
@@ -352,6 +364,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
       setLoginStage('confirmed');
 
       const commitFn = () => {
+        loginLockRef.current = false;
         if (res.commit) {
           res.commit();
         } else {
@@ -369,6 +382,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
         }
       }, 620);
     } catch (err) {
+      loginLockRef.current = false;
       if (!isMountedRef.current) return;
       setLoginStage('idle');
       setLoginError(

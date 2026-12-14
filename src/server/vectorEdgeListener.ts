@@ -1,5 +1,18 @@
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import crypto from 'crypto';
+import { getServerEnv } from './env.js';
+import {
+  EMBEDDING_DIMENSION,
+  EMBEDDING_MODEL,
+  FALLBACK_ENRICHMENT_MODEL,
+  PRIMARY_ENRICHMENT_MODEL,
+  type GeminiAiStatus,
+  getGeminiShieldTelemetry,
+  isGeminiConfigured,
+  runResilientEmbedding,
+  runResilientPostEnrichment,
+} from './geminiShield.js';
+import { fetchWithTimeout, logServerError, logServerWarn } from './logger.js';
 import {
   redisCache,
   REDIS_TTL,
@@ -8,74 +21,90 @@ import {
   getUserEmbeddingCacheKey,
 } from './redisCache.js';
 
-export const EMBEDDING_DIMENSION = 768;
-export const EMBEDDING_MODEL = 'gemini-embedding-2';
-export const ENRICHMENT_MODEL = 'gemini-3.1-flash-lite';
+export { EMBEDDING_DIMENSION, EMBEDDING_MODEL, isGeminiConfigured };
+export const ENRICHMENT_MODEL = PRIMARY_ENRICHMENT_MODEL;
 
-let aiClient: GoogleGenAI | null = null;
-let aiClientKeySnapshot = '';
-
-export function isGeminiConfigured(): boolean {
-  return Boolean((process.env.GEMINI_API_KEY || '').trim());
-}
-
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey) return null;
-  if (!aiClient || aiClientKeySnapshot !== apiKey) {
-    aiClient = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-    aiClientKeySnapshot = apiKey;
-  }
-  return aiClient;
-}
+const supabaseTimedFetch: typeof fetch = (input, init) => {
+  const url =
+    typeof input === 'string'
+      ? input
+      : input instanceof URL
+      ? input.toString()
+      : input.url;
+  const isStorage = url.includes('/storage/v1/object');
+  return fetchWithTimeout(url, init, isStorage ? 30_000 : 10_000, 'Server Supabase request');
+};
 
 let serverSupabase: SupabaseClient | null = null;
+let serverSupabaseConfigKey = '';
+
+const MAX_SCOPED_CLIENTS = 200;
+const SCOPED_CLIENT_TTL_MS = 5 * 60_000;
+const scopedWriterCache = new Map<string, { client: SupabaseClient; expiresAt: number }>();
 
 export function hasServiceRoleKey(): boolean {
   return Boolean((process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim());
 }
 
 export function getServerSupabase(): SupabaseClient | null {
-  if (serverSupabase) return serverSupabase;
-  const url = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '';
-  const key =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    '';
+  const env = getServerEnv();
+  const url = env.SUPABASE_URL || '';
+  const key = env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_ANON_KEY || '';
   if (!url || !key) return null;
+
+  const configKey = `${url}:${key.slice(0, 12)}:${key.length}`;
+  if (serverSupabase && serverSupabaseConfigKey === configKey) {
+    return serverSupabase;
+  }
+
   serverSupabase = createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: supabaseTimedFetch },
   });
+  serverSupabaseConfigKey = configKey;
   return serverSupabase;
 }
 
 /**
  * Returns a Supabase client capable of persisting row updates: uses the Service Role
- * client when configured, or falls back to a caller-JWT-scoped client under RLS.
+ * client when configured, or reuses a bounded TTL caller-JWT-scoped client under RLS.
  */
 export function getSupabaseWriterClient(bearerToken?: string): SupabaseClient | null {
   if (hasServiceRoleKey()) {
     return getServerSupabase();
   }
-  const url = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '';
-  const anonKey = process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '';
+  const env = getServerEnv();
+  const url = env.SUPABASE_URL || '';
+  const anonKey = env.SUPABASE_ANON_KEY || '';
   if (url && anonKey && bearerToken) {
-    return createClient(url, anonKey, {
+    const tokenHash = crypto.createHash('sha256').update(bearerToken).digest('hex').slice(0, 32);
+    const now = Date.now();
+    const cached = scopedWriterCache.get(tokenHash);
+    if (cached && cached.expiresAt > now) {
+      return cached.client;
+    }
+
+    if (scopedWriterCache.size >= MAX_SCOPED_CLIENTS) {
+      for (const [k, v] of scopedWriterCache.entries()) {
+        if (v.expiresAt <= now) scopedWriterCache.delete(k);
+      }
+      if (scopedWriterCache.size >= MAX_SCOPED_CLIENTS) {
+        const oldestKey = scopedWriterCache.keys().next().value;
+        if (oldestKey) scopedWriterCache.delete(oldestKey);
+      }
+    }
+
+    const client = createClient(url, anonKey, {
       auth: { persistSession: false, autoRefreshToken: false },
       global: {
+        fetch: supabaseTimedFetch,
         headers: {
           Authorization: `Bearer ${bearerToken}`,
         },
       },
     });
+    scopedWriterCache.set(tokenHash, { client, expiresAt: now + SCOPED_CLIENT_TTL_MS });
+    return client;
   }
   return getServerSupabase();
 }
@@ -93,7 +122,8 @@ export function parsePgVector768(raw: unknown): number[] | null {
       if (Array.isArray(parsed) && parsed.length === EMBEDDING_DIMENSION) {
         return parsed.map((n) => Number(n) || 0);
       }
-    } catch {
+    } catch (err) {
+      logServerWarn('vectorEdgeListener', 'Malformed pgvector string encountered', err);
       return null;
     }
   }
@@ -124,8 +154,7 @@ export function normalizeTo768Dim(rawValues: number[]): number[] {
 
 /**
  * Deterministic semantic feature hashing fallback (768-dim) used when
- * GEMINI_API_KEY is not provisioned, ensuring pgvector pipelines
- * and cosine similarity always receive unit-normalized 768-d vectors.
+ * GEMINI_API_KEY is not provisioned or upstream AI is temporarily throttled.
  */
 export function buildSemanticHashEmbedding768(text: string): number[] {
   const vec = new Array<number>(EMBEDDING_DIMENSION).fill(0);
@@ -175,60 +204,25 @@ export interface PostEmbeddingEventPayload {
   authorCampus?: string;
 }
 
-const VALID_PLATFORM_CATEGORIES = [
-  'Banter & Hot Takes',
-  'Confessions',
-  'Dating & Relationships',
-  'Lifestyle',
-  'Pop Culture & Music',
-  'Tech & Gaming',
-  'Money & Hustle',
-  'Fashion & Style',
-  'Anonymous Q&A',
-  'Polls & Debates',
-  'General',
-];
-
-function sanitizeTagList(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const entry of raw) {
-    const cleaned = String(entry || '')
-      .toLowerCase()
-      .replace(/^#+/, '')
-      .replace(/[^a-z0-9\s_-]/g, '')
-      .trim()
-      .slice(0, 32);
-    if (cleaned.length >= 2 && !seen.has(cleaned)) {
-      seen.add(cleaned);
-      out.push(cleaned);
-      if (out.length >= 5) break;
-    }
-  }
-  return out;
-}
-
-/**
- * Lightweight write-time classification & quality/safety scoring powered by
- * `gemini-3.1-flash-lite` (ThinkingLevel.MINIMAL + structured JSON schema).
- * Extracts implicit campus topics & slang, computes a bounded feed quality
- * multiplier [0.35, 1.35], and scores safetyRisk so toxic rage-bait does not
- * ride engagement velocity.
- */
-export async function analyzePostWithGemini(
+export async function analyzePostWithGeminiDetailed(
   payload: PostEmbeddingEventPayload
-): Promise<PostAiSignals | null> {
+): Promise<{
+  signals: PostAiSignals | null;
+  aiStatus: GeminiAiStatus;
+  retryAfterSeconds?: number;
+  errorDetail?: string;
+}> {
   const postId = String(payload.postId || '').trim();
   if (postId) {
     const cached = await redisCache.get<PostAiSignals>(getPostAiMetaCacheKey(postId));
     if (cached && typeof cached.qualityMultiplier === 'number') {
-      return cached;
+      return { signals: cached, aiStatus: 'cache_hit' };
     }
   }
 
-  const ai = getGeminiClient();
-  if (!ai) return null;
+  if (!isGeminiConfigured()) {
+    return { signals: null, aiStatus: 'unconfigured' };
+  }
 
   const snippet = [
     payload.type ? `Type: ${payload.type.slice(0, 40)}` : '',
@@ -242,76 +236,37 @@ export async function analyzePostWithGemini(
     .filter(Boolean)
     .join('\n');
 
-  try {
-    const response = await ai.models.generateContent({
-      model: ENRICHMENT_MODEL,
-      contents: snippet || 'Social post',
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-        systemInstruction:
-          'You rank posts on Bopoi, a Gen-Z and young-adult social and anonymous Q&A platform. ' +
-          `Classify the post into one canonicalCategory from: ${VALID_PLATFORM_CATEGORIES.join(', ')}. ` +
-          'Extract 2 to 5 concise lowercase inferredTags capturing the real topic, mood, or internet slang (even without hashtags). ' +
-          'Score qualityMultiplier between 0.45 and 1.35: 1.0 is normal banter/chatter, 1.15-1.35 is genuinely funny, relatable, insightful, or engaging Gen-Z content, 0.45-0.75 is low-effort spam, gibberish, or copy-paste bait. ' +
-          'Score safetyRisk between 0.0 and 1.0: >= 0.85 only for severe targeted harassment, doxxing, hate speech, violence threats, or scams.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            canonicalCategory: { type: Type.STRING },
-            inferredTags: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-            },
-            qualityMultiplier: { type: Type.NUMBER },
-            safetyRisk: { type: Type.NUMBER },
-          },
-          required: ['canonicalCategory', 'inferredTags', 'qualityMultiplier', 'safetyRisk'],
-        },
-      },
-    });
+  const res = await runResilientPostEnrichment({
+    postId,
+    snippet: snippet || 'Social post',
+    fallbackCategory: payload.category,
+  });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim()) as {
-      canonicalCategory?: unknown;
-      inferredTags?: unknown;
-      qualityMultiplier?: unknown;
-      safetyRisk?: unknown;
-    };
-
-    const rawCategory = String(parsed.canonicalCategory || payload.category || 'General').trim();
-    const canonicalCategory =
-      VALID_PLATFORM_CATEGORIES.find((c) => c.toLowerCase() === rawCategory.toLowerCase()) ||
-      rawCategory.slice(0, 40) ||
-      'General';
-
-    const safetyRisk = Math.min(1, Math.max(0, Number(parsed.safetyRisk) || 0));
-    let qualityMultiplier = Number(parsed.qualityMultiplier);
-    if (!Number.isFinite(qualityMultiplier)) qualityMultiplier = 1.0;
-    qualityMultiplier = Math.min(1.35, Math.max(0.45, qualityMultiplier));
-    if (safetyRisk >= 0.85) {
-      qualityMultiplier = Math.min(qualityMultiplier, 0.35);
-    }
-
-    const result: PostAiSignals = {
-      canonicalCategory,
-      inferredTags: sanitizeTagList(parsed.inferredTags),
-      qualityMultiplier: Number(qualityMultiplier.toFixed(3)),
-      safetyRisk: Number(safetyRisk.toFixed(3)),
-      model: ENRICHMENT_MODEL,
-    };
-
-    if (postId) {
-      await redisCache.setex(
-        getPostAiMetaCacheKey(postId),
-        REDIS_TTL.POST_EMBEDDING_SECONDS,
-        result
-      );
-    }
-    return result;
-  } catch {
-    console.warn('[VectorEdgeListener] Gemini enrichment fallback triggered');
-    return null;
+  if (res.signals && postId) {
+    await redisCache.setex(
+      getPostAiMetaCacheKey(postId),
+      REDIS_TTL.POST_EMBEDDING_SECONDS,
+      res.signals
+    );
   }
+
+  return {
+    signals: res.signals,
+    aiStatus: res.status,
+    retryAfterSeconds: res.retryAfterSeconds,
+    errorDetail: res.errorDetail,
+  };
+}
+
+/**
+ * Lightweight write-time classification & quality/safety scoring powered by
+ * `gemini-3.5-flash-lite` with automatic fallback to `gemini-4-hydrogen`.
+ */
+export async function analyzePostWithGemini(
+  payload: PostEmbeddingEventPayload
+): Promise<PostAiSignals | null> {
+  const { signals } = await analyzePostWithGeminiDetailed(payload);
+  return signals;
 }
 
 export async function getCachedPostAiSignals(postId: string): Promise<PostAiSignals | null> {
@@ -320,43 +275,48 @@ export async function getCachedPostAiSignals(postId: string): Promise<PostAiSign
 }
 
 /**
- * Calls Google Gemini API (`gemini-embedding-2`) to generate a 768-d
- * semantic vector for a post or user profile context.
+ * Calls Google Gemini API (`gemini-embedding-2`) via Gemini Quota Shield
+ * to generate a 768-d semantic vector, returning explicit AI status on fallback.
  */
-export async function generateGeminiEmbedding768(textPayload: string): Promise<{
+export async function generateGeminiEmbedding768(
+  textPayload: string,
+  opts?: { skipGemini?: boolean }
+): Promise<{
   embedding: number[];
   model: string;
   fromCache: boolean;
+  aiStatus: GeminiAiStatus;
+  retryAfterSeconds?: number;
+  errorDetail?: string;
 }> {
-  const ai = getGeminiClient();
-  const normalizedInput = textPayload.trim().slice(0, 4000) || 'Bopoi social post';
+  const normalizedInput = textPayload.trim().slice(0, 3000) || 'Bopoi social post';
 
-  if (ai) {
-    try {
-      const response = await ai.models.embedContent({
-        model: EMBEDDING_MODEL,
-        contents: [normalizedInput],
-        config: {
-          outputDimensionality: EMBEDDING_DIMENSION,
-        },
-      });
-      const rawValues = response.embeddings?.[0]?.values;
-      if (Array.isArray(rawValues) && rawValues.length > 0) {
-        return {
-          embedding: normalizeTo768Dim(rawValues),
-          model: EMBEDDING_MODEL,
-          fromCache: false,
-        };
-      }
-    } catch {
-      console.warn('[VectorEdgeListener] Gemini embedContent fallback triggered');
+  if (!opts?.skipGemini && isGeminiConfigured()) {
+    const res = await runResilientEmbedding(normalizedInput);
+    if (res.values && res.values.length > 0) {
+      return {
+        embedding: normalizeTo768Dim(res.values),
+        model: res.model,
+        fromCache: false,
+        aiStatus: res.status,
+      };
     }
+
+    return {
+      embedding: buildSemanticHashEmbedding768(normalizedInput),
+      model: 'semantic-hash-768-fallback',
+      fromCache: false,
+      aiStatus: res.status,
+      retryAfterSeconds: res.retryAfterSeconds,
+      errorDetail: res.errorDetail,
+    };
   }
 
   return {
     embedding: buildSemanticHashEmbedding768(normalizedInput),
     model: 'semantic-hash-768-fallback',
     fromCache: false,
+    aiStatus: opts?.skipGemini ? 'degraded' : 'unconfigured',
   };
 }
 
@@ -369,6 +329,8 @@ export interface VectorListenerStatus {
   aiConfigured: boolean;
   embeddingModel: string;
   enrichmentModel: string;
+  fallbackEnrichmentModel: string;
+  geminiShield?: ReturnType<typeof getGeminiShieldTelemetry>;
 }
 
 const listenerStats: VectorListenerStatus = {
@@ -380,6 +342,7 @@ const listenerStats: VectorListenerStatus = {
   aiConfigured: false,
   embeddingModel: EMBEDDING_MODEL,
   enrichmentModel: ENRICHMENT_MODEL,
+  fallbackEnrichmentModel: FALLBACK_ENRICHMENT_MODEL,
 };
 
 export function buildCompositePostText(
@@ -409,7 +372,7 @@ export function buildCompositePostText(
 /**
  * Core Edge Listener Processor:
  * 1. Checks Redis cache to avoid duplicate embedding generation
- * 2. Runs lightweight Gemini 3.1 Flash-Lite enrichment (topic/tags/quality/safety)
+ * 2. Runs resilient Gemini 3.5 Flash-Lite enrichment (fallback to Gemini 4 Hydrogen)
  * 3. Synthesizes enriched structured representation of the post
  * 4. Calls Google Gemini API (`gemini-embedding-2`) for a 768-dim semantic vector
  * 5. Caches vector + AI signals in Redis (`vec:post768:${postId}`, `ai:postmeta:${postId}`)
@@ -426,6 +389,9 @@ export async function processNewPostVectorEmbedding(
   cachedInRedis: boolean;
   embedding: number[];
   aiSignals: PostAiSignals | null;
+  aiStatus: GeminiAiStatus;
+  aiError?: string;
+  retryAfterSeconds?: number;
 }> {
   const postId = String(payload.postId || '').trim();
   const cacheKey = getPostEmbeddingCacheKey(postId);
@@ -436,8 +402,17 @@ export async function processNewPostVectorEmbedding(
   ]);
 
   if (cachedVec && cachedVec.length === EMBEDDING_DIMENSION) {
-    const aiSignals =
-      cachedMeta || (isGeminiConfigured() ? await analyzePostWithGemini(payload) : null);
+    let aiSignals = cachedMeta;
+    let aiStatus: GeminiAiStatus = 'cache_hit';
+    let aiError: string | undefined;
+    let retryAfterSeconds: number | undefined;
+    if (!aiSignals && isGeminiConfigured()) {
+      const enrichRes = await analyzePostWithGeminiDetailed(payload);
+      aiSignals = enrichRes.signals;
+      aiStatus = enrichRes.aiStatus;
+      aiError = enrichRes.errorDetail;
+      retryAfterSeconds = enrichRes.retryAfterSeconds;
+    }
     return {
       postId,
       dimensions: cachedVec.length,
@@ -446,12 +421,33 @@ export async function processNewPostVectorEmbedding(
       cachedInRedis: true,
       embedding: cachedVec,
       aiSignals,
+      aiStatus,
+      aiError,
+      retryAfterSeconds,
     };
   }
 
-  const aiSignals = isGeminiConfigured() ? await analyzePostWithGemini(payload) : cachedMeta;
+  let aiSignals = cachedMeta;
+  let enrichStatus: GeminiAiStatus = cachedMeta ? 'cache_hit' : 'unconfigured';
+  let enrichError: string | undefined;
+  let retryAfterSeconds: number | undefined;
+
+  if (!aiSignals && isGeminiConfigured()) {
+    const enrichRes = await analyzePostWithGeminiDetailed(payload);
+    aiSignals = enrichRes.signals;
+    enrichStatus = enrichRes.aiStatus;
+    enrichError = enrichRes.errorDetail;
+    retryAfterSeconds = enrichRes.retryAfterSeconds;
+  }
+
   const compositeText = buildCompositePostText(payload, aiSignals);
-  const { embedding, model } = await generateGeminiEmbedding768(compositeText);
+  const {
+    embedding,
+    model,
+    aiStatus: embedStatus,
+    retryAfterSeconds: embedRetryAfter,
+    errorDetail: embedError,
+  } = await generateGeminiEmbedding768(compositeText);
 
   await redisCache.setex(cacheKey, REDIS_TTL.POST_EMBEDDING_SECONDS, embedding);
 
@@ -474,14 +470,16 @@ export async function processNewPostVectorEmbedding(
       if (!error) {
         persistedToSupabase = true;
       } else {
-        // Fallback if database has post_embedding without optional ai_* columns yet
         const { error: vecOnlyErr } = await sb
           .from('social_posts')
           .update({ post_embedding: vectorLiteral })
           .eq('id', postId);
         persistedToSupabase = !vecOnlyErr;
       }
-    } catch {
+    } catch (err) {
+      logServerWarn('vectorEdgeListener', 'Failed persisting post embedding to Supabase', err, {
+        postId,
+      });
       persistedToSupabase = false;
     }
   }
@@ -491,6 +489,13 @@ export async function processNewPostVectorEmbedding(
   listenerStats.lastProcessedAt = new Date().toISOString();
   listenerStats.lastModelUsed = model;
 
+  const finalStatus: GeminiAiStatus =
+    embedStatus === 'ok'
+      ? enrichStatus === 'cache_hit' || enrichStatus === 'unconfigured'
+        ? 'ok'
+        : enrichStatus
+      : embedStatus;
+
   return {
     postId,
     dimensions: embedding.length,
@@ -499,6 +504,9 @@ export async function processNewPostVectorEmbedding(
     cachedInRedis: true,
     embedding,
     aiSignals: aiSignals || null,
+    aiStatus: finalStatus,
+    aiError: embedError || enrichError,
+    retryAfterSeconds: embedRetryAfter || retryAfterSeconds,
   };
 }
 
@@ -514,6 +522,7 @@ export async function getOrCreateUserTowerEmbedding(params: {
   interestTags?: string[];
   recentEngagedSignals?: string[];
   bearerToken?: string;
+  skipGemini?: boolean;
 }): Promise<number[]> {
   const cleanUserId = params.userId || 'guest';
   const cacheKey = getUserEmbeddingCacheKey(cleanUserId);
@@ -541,8 +550,10 @@ export async function getOrCreateUserTowerEmbedding(params: {
         await redisCache.setex(cacheKey, REDIS_TTL.USER_EMBEDDING_SECONDS, existingVec);
         return existingVec;
       }
-    } catch {
-      // Proceed to compute fresh user embedding
+    } catch (err) {
+      logServerWarn('vectorEdgeListener', 'Failed loading persisted user_embedding', err, {
+        userId: cleanUserId,
+      });
     }
   }
 
@@ -560,31 +571,37 @@ export async function getOrCreateUserTowerEmbedding(params: {
     .filter(Boolean)
     .join(' | ');
 
-  const { embedding } = await generateGeminiEmbedding768(userContextText);
+  const { embedding } = await generateGeminiEmbedding768(userContextText, {
+    skipGemini: params.skipGemini,
+  });
   await redisCache.setex(cacheKey, REDIS_TTL.USER_EMBEDDING_SECONDS, embedding);
 
-  if (sb && isUuid) {
+  if (sb && isUuid && !params.skipGemini) {
     try {
       await sb
         .from('profiles')
         .update({ user_embedding: `[${embedding.join(',')}]` })
         .eq('id', cleanUserId);
-    } catch {
-      // Non-fatal if profiles.user_embedding write is blocked
+    } catch (err) {
+      logServerWarn('vectorEdgeListener', 'Failed persisting user_embedding to profiles', err, {
+        userId: cleanUserId,
+      });
     }
   }
 
   return embedding;
 }
 
-/**
- * Starts a background Supabase Realtime listener on the server that automatically
- * intercepts any new row inserted into `public.social_posts` without an embedding
- * and generates + persists its 768-dim Gemini embedding vector.
- */
 let realtimeConnecting = false;
 
 export function startSupabaseVectorEdgeSubscription(): void {
+  try {
+    getServerEnv();
+  } catch (envErr) {
+    logServerWarn('vectorEdgeListener', 'Skipping Realtime subscription due to env config', envErr);
+    return;
+  }
+
   const sb = getServerSupabase();
   if (!sb || listenerStats.realtimeSubscribed || realtimeConnecting) return;
 
@@ -595,17 +612,21 @@ export function startSupabaseVectorEdgeSubscription(): void {
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'social_posts' },
         async (eventPayload) => {
-          const row = eventPayload.new as Record<string, any> | undefined;
-          if (!row || !row.id || row.post_embedding) return;
-          await processNewPostVectorEmbedding({
-            postId: String(row.id),
-            type: row.type,
-            category: row.category,
-            title: row.title,
-            content: row.content || '',
-            hashtags: Array.isArray(row.hashtags) ? row.hashtags : [],
-            authorCampus: row.author_campus,
-          });
+          try {
+            const row = eventPayload.new as Record<string, any> | undefined;
+            if (!row || !row.id || row.post_embedding) return;
+            await processNewPostVectorEmbedding({
+              postId: String(row.id),
+              type: typeof row.type === 'string' ? row.type : undefined,
+              category: typeof row.category === 'string' ? row.category : undefined,
+              title: typeof row.title === 'string' ? row.title : undefined,
+              content: typeof row.content === 'string' ? row.content : '',
+              hashtags: Array.isArray(row.hashtags) ? row.hashtags.map((h: unknown) => String(h)) : [],
+              authorCampus: typeof row.author_campus === 'string' ? row.author_campus : undefined,
+            });
+          } catch (cbErr) {
+            logServerError('vectorEdgeListener', 'Realtime post embedding callback failed', cbErr);
+          }
         }
       )
       .subscribe((status) => {
@@ -621,9 +642,9 @@ export function startSupabaseVectorEdgeSubscription(): void {
           realtimeConnecting = false;
         }
       });
-  } catch {
+  } catch (err) {
     realtimeConnecting = false;
-    // Non-fatal if Realtime isn't enabled on the instance
+    logServerWarn('vectorEdgeListener', 'Failed initializing Supabase Realtime vector listener', err);
   }
 }
 
@@ -633,5 +654,7 @@ export function getVectorListenerStatus(): VectorListenerStatus {
     aiConfigured: isGeminiConfigured(),
     embeddingModel: EMBEDDING_MODEL,
     enrichmentModel: ENRICHMENT_MODEL,
+    fallbackEnrichmentModel: FALLBACK_ENRICHMENT_MODEL,
+    geminiShield: getGeminiShieldTelemetry(),
   };
 }

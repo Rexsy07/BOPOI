@@ -43,6 +43,8 @@ import {
   useMentionAutocomplete,
 } from '../../hooks/useMentionAutocomplete.ts';
 import { useMobileKeyboard } from '../../hooks/useMobileKeyboard.ts';
+import { ErrorBoundary } from '../layout/ErrorBoundary.tsx';
+import { isNavigatorOffline, logClientWarn } from '../../lib/clientNetwork.ts';
 
 const EMOJI_REACTIONS = ['❤️', '🔥', '😂', '💀', '👏', '🤫'];
 
@@ -101,6 +103,15 @@ export const RoomDetailView: React.FC = () => {
   const prevMessagesCount = useRef(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
+  const sendingRef = useRef(false);
+  const timersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+
+  useEffect(() => {
+    return () => {
+      timersRef.current.forEach((t) => clearTimeout(t));
+      timersRef.current = [];
+    };
+  }, []);
 
   const roomMention = useMentionAutocomplete({
     text: messageText,
@@ -326,6 +337,11 @@ export const RoomDetailView: React.FC = () => {
       return;
     }
 
+    if (isNavigatorOffline()) {
+      showToast('You are offline. Reconnect before uploading media.', 'error');
+      return;
+    }
+
     setIsUploadingMedia(true);
     try {
       const uploaded = await uploadRoomMediaFile(file, activeRoom.id);
@@ -334,10 +350,13 @@ export const RoomDetailView: React.FC = () => {
         mediaType: uploaded.mediaType,
         fileName: file.name || (uploaded.mediaType === 'video' ? 'video.mp4' : 'photo.jpg'),
       });
-      setTimeout(() => {
-        inputRef.current?.focus();
-      }, 40);
+      timersRef.current.push(
+        setTimeout(() => {
+          inputRef.current?.focus();
+        }, 40)
+      );
     } catch (err: any) {
+      logClientWarn('room_media_upload', err, { roomId: activeRoom.id });
       showToast(err?.message || 'Failed to upload media file.', 'error');
     } finally {
       setIsUploadingMedia(false);
@@ -374,6 +393,7 @@ export const RoomDetailView: React.FC = () => {
 
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
+    if (sendingRef.current) return;
     if ((!messageText.trim() && !pendingMedia) || isUploadingMedia) return;
 
     if (activeRoom.isLocked && !isAdminUnlocked) {
@@ -386,6 +406,7 @@ export const RoomDetailView: React.FC = () => {
       return;
     }
 
+    sendingRef.current = true;
     const replyPreviewText = replyingTo
       ? replyingTo.text ||
         (replyingTo.mediaType === 'video'
@@ -423,11 +444,16 @@ export const RoomDetailView: React.FC = () => {
     setReplyingTo(null);
     roomMention.reset();
 
-    setTimeout(() => {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-      setIsScrolledUp(false);
-      setUnreadWhileScrolledUp(0);
-    }, 50);
+    timersRef.current.push(
+      setTimeout(() => {
+        sendingRef.current = false;
+      }, 300),
+      setTimeout(() => {
+        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        setIsScrolledUp(false);
+        setUnreadWhileScrolledUp(0);
+      }, 50)
+    );
   };
 
   const handleMessagesScroll = () => {
@@ -463,12 +489,19 @@ export const RoomDetailView: React.FC = () => {
           url: roomUrl,
         })
         .then(() => showToast('Room link shared!', 'success'))
-        .catch(() => {
-          navigator.clipboard?.writeText(roomUrl);
+        .catch((err) => {
+          if ((err as { name?: string })?.name !== 'AbortError') {
+            logClientWarn('room_native_share', err, { roomId: activeRoom.id });
+          }
+          navigator.clipboard?.writeText(roomUrl).catch((clipErr) => {
+            logClientWarn('room_clipboard_write', clipErr);
+          });
           showToast('Room link copied to clipboard!', 'success');
         });
     } else if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      navigator.clipboard.writeText(roomUrl);
+      navigator.clipboard.writeText(roomUrl).catch((clipErr) => {
+        logClientWarn('room_clipboard_write', clipErr);
+      });
       showToast('Room link copied to clipboard!', 'success');
     } else {
       showToast('Share link: ' + roomUrl, 'info');
@@ -1424,19 +1457,23 @@ export const RoomDetailView: React.FC = () => {
       />
 
       {/* Klipy GIF Picker Modal */}
-      <KlipyGifPicker
-        isOpen={showGifPicker}
-        customerId={user.id || user.username || 'bopoi_student'}
-        onSelect={(gif) => {
-          setPendingMedia({
-            mediaUrl: gif.url,
-            mediaType: 'gif',
-            fileName: gif.title || 'klipy.gif',
-          });
-          setTimeout(() => inputRef.current?.focus(), 40);
-        }}
-        onClose={() => setShowGifPicker(false)}
-      />
+      <ErrorBoundary inline widgetName="GIF Picker">
+        <KlipyGifPicker
+          isOpen={showGifPicker}
+          customerId={user.id || user.username || 'bopoi_student'}
+          onSelect={(gif) => {
+            setPendingMedia({
+              mediaUrl: gif.url,
+              mediaType: 'gif',
+              fileName: gif.title || 'klipy.gif',
+            });
+            timersRef.current.push(
+              setTimeout(() => inputRef.current?.focus(), 40)
+            );
+          }}
+          onClose={() => setShowGifPicker(false)}
+        />
+      </ErrorBoundary>
 
       {/* 9. Room Aliases Modal */}
       {showRosterModal && (

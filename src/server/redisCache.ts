@@ -8,6 +8,8 @@
  * read latency to minimize real-time Supabase RPC/query load.
  */
 
+import { fetchWithTimeout, logServerWarn } from './logger.js';
+
 interface CacheEntry<T = unknown> {
   value: T;
   expiresAt: number;
@@ -79,9 +81,14 @@ class TieredRedisCache {
 
     if (this.isRemoteConfigured) {
       try {
-        const res = await fetch(`${this.restUrl}/get/${encodeURIComponent(key)}`, {
-          headers: { Authorization: `Bearer ${this.restToken}` },
-        });
+        const res = await fetchWithTimeout(
+          `${this.restUrl}/get/${encodeURIComponent(key)}`,
+          {
+            headers: { Authorization: `Bearer ${this.restToken}` },
+          },
+          2500,
+          'Upstash Redis GET'
+        );
         if (res.ok) {
           const body = (await res.json()) as { result?: string | null };
           if (body.result) {
@@ -95,8 +102,8 @@ class TieredRedisCache {
             return parsed;
           }
         }
-      } catch {
-        // Fallback to miss on network error
+      } catch (err) {
+        logServerWarn('redisCache', 'Upstash Redis GET failed; falling back to local store', err);
       }
     }
 
@@ -116,7 +123,7 @@ class TieredRedisCache {
 
     if (this.isRemoteConfigured) {
       try {
-        await fetch(
+        await fetchWithTimeout(
           `${this.restUrl}/setex/${encodeURIComponent(key)}/${Math.max(1, Math.floor(ttlSeconds))}`,
           {
             method: 'POST',
@@ -125,10 +132,12 @@ class TieredRedisCache {
               'Content-Type': 'application/json',
             },
             body: JSON.stringify(value),
-          }
+          },
+          2500,
+          'Upstash Redis SETEX'
         );
-      } catch {
-        // Local L1 cache already updated
+      } catch (err) {
+        logServerWarn('redisCache', 'Upstash Redis SETEX failed; local L1 cache retained', err);
       }
     }
   }
@@ -139,12 +148,17 @@ class TieredRedisCache {
     }
     if (this.isRemoteConfigured) {
       try {
-        await fetch(`${this.restUrl}/del/${encodeURIComponent(key)}`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${this.restToken}` },
-        });
-      } catch {
-        // ignore
+        await fetchWithTimeout(
+          `${this.restUrl}/del/${encodeURIComponent(key)}`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${this.restToken}` },
+          },
+          2500,
+          'Upstash Redis DEL'
+        );
+      } catch (err) {
+        logServerWarn('redisCache', 'Upstash Redis DEL failed', err);
       }
     }
   }
@@ -159,6 +173,71 @@ class TieredRedisCache {
     }
     this.invalidations += removed;
     return removed;
+  }
+
+  /**
+   * Distributed fixed-window counter backed by Upstash Redis pipeline (`INCR` + `EXPIRE`),
+   * falling back transparently to the bounded in-memory bucket store when Redis is absent.
+   */
+  async incrementWindow(
+    key: string,
+    windowSeconds: number
+  ): Promise<{ count: number; resetInSeconds: number }> {
+    const safeWindow = Math.max(1, Math.floor(windowSeconds));
+    const now = Date.now();
+
+    if (this.isRemoteConfigured) {
+      try {
+        const res = await fetchWithTimeout(
+          `${this.restUrl}/pipeline`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${this.restToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify([
+              ['INCR', key],
+              ['EXPIRE', key, String(safeWindow), 'NX'],
+              ['TTL', key],
+            ]),
+          },
+          1800,
+          'Upstash Redis RATE_LIMIT'
+        );
+
+        if (res.ok) {
+          const rows = (await res.json()) as Array<{ result?: number }>;
+          const count = Number(rows?.[0]?.result ?? 1);
+          const ttl = Number(rows?.[2]?.result ?? safeWindow);
+          return {
+            count: Number.isFinite(count) ? count : 1,
+            resetInSeconds: ttl > 0 ? ttl : safeWindow,
+          };
+        }
+      } catch (err) {
+        logServerWarn('redisCache', 'Upstash Redis rate-limit pipeline failed; using local bucket', err);
+      }
+    }
+
+    this.evictIfNeeded();
+    const existing = this.memoryStore.get(key);
+    if (!existing || existing.expiresAt <= now) {
+      this.memoryStore.set(key, {
+        value: 1,
+        expiresAt: now + safeWindow * 1000,
+        lastAccessedAt: now,
+      });
+      return { count: 1, resetInSeconds: safeWindow };
+    }
+
+    const nextCount = (typeof existing.value === 'number' ? existing.value : 0) + 1;
+    existing.value = nextCount;
+    existing.lastAccessedAt = now;
+    return {
+      count: nextCount,
+      resetInSeconds: Math.max(1, Math.ceil((existing.expiresAt - now) / 1000)),
+    };
   }
 
   getTelemetry(): RedisCacheTelemetry {

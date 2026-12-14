@@ -1,4 +1,5 @@
 import type { UserProfile } from '../types';
+import { logClientWarn } from '../lib/clientNetwork.ts';
 
 const CONTROL_CHAR_REGEX = /[\u0000-\u001F\u007F]/;
 const RASTER_IMAGE_DATA_URL_REGEX =
@@ -58,7 +59,8 @@ export function sanitizeSafeMediaUrl(
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
       return parsed.toString();
     }
-  } catch {
+  } catch (err) {
+    logClientWarn('sanitize_media_url_parse', err);
     return undefined;
   }
 
@@ -80,7 +82,8 @@ export function sanitizeSafeExternalUrl(rawUrl?: string | null): string | undefi
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
       return parsed.toString();
     }
-  } catch {
+  } catch (err) {
+    logClientWarn('sanitize_external_url_parse', err);
     return undefined;
   }
   return undefined;

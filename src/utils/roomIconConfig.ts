@@ -1,4 +1,5 @@
 import { sanitizeSafeMediaUrl, sanitizeHexColor } from './urlSanitizer.ts';
+import { logClientWarn } from '../lib/clientNetwork.ts';
 
 export type RoomIconMode = 'image' | 'svg' | 'monogram' | 'emoji';
 export type RoomBadgeShape = 'squircle' | 'hexagon' | 'shield' | 'circle' | 'diamond';
@@ -537,7 +538,8 @@ export function dataUrlToBlob(dataUrl: string): { blob: Blob; mimeType: string; 
       mimeType,
       ext,
     };
-  } catch {
+  } catch (err) {
+    logClientWarn('room_icon_parse_data_url', err);
     return null;
   }
 }
@@ -594,7 +596,8 @@ export function processGalleryRoomImage(file: File, targetSize = 160): Promise<s
             compressed = canvas.toDataURL('image/jpeg', 0.8);
           }
           resolve(compressed);
-        } catch {
+        } catch (err) {
+          logClientWarn('room_icon_canvas_compress', err);
           resolve(dataUrl);
         }
       };

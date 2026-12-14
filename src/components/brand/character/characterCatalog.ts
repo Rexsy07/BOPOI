@@ -1,4 +1,5 @@
 import { getCharacterFromBackendStore } from '../../../utils/realtimeManager.ts';
+import { logClientWarn } from '../../../lib/clientNetwork.ts';
 
 export interface CharacterConfig {
   auraId: string;
@@ -677,8 +678,8 @@ export function parseCharacterConfig(
           : DEFAULT_CHARACTER_CONFIG.outfitId,
         moodId: validEyes,
       };
-    } catch {
-      // Fallback to deterministic seed
+    } catch (err) {
+      logClientWarn('character_config_parse', err);
     }
   }
 

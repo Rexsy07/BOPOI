@@ -5,6 +5,7 @@ import {
   formatRelativeTime,
   parseRoomMessageMedia,
 } from '../lib/supabase.ts';
+import { logSupabaseWarn } from '../lib/supabaseResilience.ts';
 import {
   RoomMessage,
   SocialComment,
@@ -362,8 +363,8 @@ export function initRealtimeSubscriptions(
     if (previousChannel) {
       try {
         supabase.removeChannel(previousChannel);
-      } catch {
-        // ignore stale channel removal errors
+      } catch (err) {
+        logSupabaseWarn('realtime_remove_previous_channel', err);
       }
     }
 
@@ -615,8 +616,8 @@ export function initRealtimeSubscriptions(
     if (ch && supabase) {
       try {
         supabase.removeChannel(ch);
-      } catch {
-        // ignore
+      } catch (err) {
+        logSupabaseWarn('realtime_dispose_channel', err);
       }
     }
   };

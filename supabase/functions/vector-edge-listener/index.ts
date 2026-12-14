@@ -132,36 +132,73 @@ Deno.serve(async (req: Request) => {
       record.type ? `Type: ${String(record.type).slice(0, 40)}` : '',
       record.category ? `Category: ${String(record.category).slice(0, 60)}` : '',
       record.title ? `Title: ${String(record.title).slice(0, 200)}` : '',
-      `Content: ${content.slice(0, 3500)}`,
+      `Content: ${content.slice(0, 2500)}`,
       Array.isArray(record.hashtags) ? `Tags: ${record.hashtags.slice(0, 20).join(' ')}` : '',
     ]
       .filter(Boolean)
       .join(' | ')
-      .slice(0, 4000);
+      .replace(/<\s*\/?\s*(system|assistant|developer|instruction|tool_call)\s*>/gi, '')
+      .slice(0, 3000);
 
     let embedding: number[] = [];
+    let aiStatus: 'ok' | 'unconfigured' | 'rate_limited' | 'auth_error' | 'degraded' =
+      geminiApiKey ? 'degraded' : 'unconfigured';
 
     if (geminiApiKey) {
-      const geminiRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:embedContent?key=${geminiApiKey}`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'User-Agent': 'aistudio-build',
-          },
-          body: JSON.stringify({
-            model: 'models/gemini-embedding-2',
-            content: { parts: [{ text: compositeText }] },
-            outputDimensionality: 768,
-          }),
-        }
-      );
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const geminiRes = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:embedContent?key=${geminiApiKey}`,
+            {
+              method: 'POST',
+              signal: AbortSignal.timeout(8_500),
+              headers: {
+                'Content-Type': 'application/json',
+                'User-Agent': 'aistudio-build',
+              },
+              body: JSON.stringify({
+                model: 'models/gemini-embedding-2',
+                content: { parts: [{ text: compositeText }] },
+                outputDimensionality: 768,
+              }),
+            }
+          );
 
-      if (geminiRes.ok) {
-        const geminiData = await geminiRes.json();
-        if (Array.isArray(geminiData?.embedding?.values)) {
-          embedding = geminiData.embedding.values.slice(0, 768);
+          if (geminiRes.ok) {
+            const geminiData = await geminiRes.json();
+            if (Array.isArray(geminiData?.embedding?.values) && geminiData.embedding.values.length > 0) {
+              embedding = geminiData.embedding.values.slice(0, 768);
+              aiStatus = 'ok';
+              break;
+            }
+          } else {
+            if (geminiRes.status === 401 || geminiRes.status === 403) {
+              aiStatus = 'auth_error';
+              console.error('[vector-edge-listener] Gemini API key authorization failed:', geminiRes.status);
+              break;
+            }
+            if (geminiRes.status === 429) {
+              aiStatus = 'rate_limited';
+            }
+            const retryable = geminiRes.status === 429 || geminiRes.status >= 500;
+            console.warn('[vector-edge-listener] Gemini upstream error:', geminiRes.status, { attempt: attempt + 1 });
+            if (retryable && attempt < 2) {
+              const jitter = Math.floor(Math.random() * 250);
+              await new Promise((r) => setTimeout(r, 350 * Math.pow(2, attempt) + jitter));
+              continue;
+            }
+            break;
+          }
+        } catch (geminiErr) {
+          console.warn(
+            '[vector-edge-listener] Gemini fetch exception:',
+            geminiErr instanceof Error ? geminiErr.message : String(geminiErr)
+          );
+          if (attempt < 2) {
+            const jitter = Math.floor(Math.random() * 250);
+            await new Promise((r) => setTimeout(r, 350 * Math.pow(2, attempt) + jitter));
+            continue;
+          }
         }
       }
     }
@@ -172,21 +209,26 @@ Deno.serve(async (req: Request) => {
 
     if (supabaseUrl && supabaseServiceKey) {
       const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey);
-      await supabaseAdmin
+      const { error: persistErr } = await supabaseAdmin
         .from('social_posts')
         .update({ post_embedding: `[${embedding.join(',')}]` })
         .eq('id', postId);
+      if (persistErr) {
+        console.warn('[vector-edge-listener] Failed persisting embedding:', persistErr.message);
+      }
     }
 
     return new Response(
       JSON.stringify({
         ok: true,
         postId,
+        aiStatus,
         dimensions: embedding.length,
       }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
-  } catch {
+  } catch (err) {
+    console.error('[vector-edge-listener] Edge vector generation failed:', err instanceof Error ? err.message : String(err));
     return new Response(
       JSON.stringify({ error: 'Edge vector generation failed' }),
       { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }

@@ -1,3 +1,5 @@
+import { logClientWarn } from '../lib/clientNetwork.ts';
+
 const EXPENDABLE_CACHE_KEYS = [
   'bopoi_social_posts',
   'bopoi_rooms',
@@ -47,7 +49,8 @@ export function safeReadString(key: string): string | null {
   if (typeof window === 'undefined') return null;
   try {
     return localStorage.getItem(key);
-  } catch {
+  } catch (err) {
+    logClientWarn('storage_read_string', err, { key });
     return null;
   }
 }
@@ -56,8 +59,8 @@ export function safeRemoveItem(key: string): void {
   if (typeof window === 'undefined') return;
   try {
     localStorage.removeItem(key);
-  } catch {
-    // ignore storage errors
+  } catch (err) {
+    logClientWarn('storage_remove_item', err, { key });
   }
 }
 
@@ -68,7 +71,8 @@ export function safeReadJson<T>(key: string, fallback: T): T {
     if (!raw) return fallback;
     const parsed = JSON.parse(raw);
     return parsed === null || parsed === undefined ? fallback : (parsed as T);
-  } catch {
+  } catch (err) {
+    logClientWarn('storage_read_json', err, { key });
     safeRemoveItem(key);
     return fallback;
   }
@@ -83,7 +87,8 @@ export function safeReadJsonArray<T>(key: string, fallback: T[] = []): T[] {
     if (Array.isArray(parsed)) return parsed as T[];
     safeRemoveItem(key);
     return fallback;
-  } catch {
+  } catch (err) {
+    logClientWarn('storage_read_json_array', err, { key });
     safeRemoveItem(key);
     return fallback;
   }
@@ -103,7 +108,8 @@ export function safeReadJsonObject<T extends Record<string, any>>(
     }
     safeRemoveItem(key);
     return fallback;
-  } catch {
+  } catch (err) {
+    logClientWarn('storage_read_json_object', err, { key });
     safeRemoveItem(key);
     return fallback;
   }
@@ -115,8 +121,8 @@ export function clearBopoiCacheStorage(): void {
     ALL_BOPOI_CACHE_KEYS.forEach((key) => {
       try {
         localStorage.removeItem(key);
-      } catch {
-        // ignore individual key errors
+      } catch (err) {
+        logClientWarn('storage_clear_cache_key', err, { key });
       }
     });
     for (let i = localStorage.length - 1; i >= 0; i--) {
@@ -128,19 +134,19 @@ export function clearBopoiCacheStorage(): void {
       ) {
         try {
           localStorage.removeItem(key);
-        } catch {
-          // ignore
+        } catch (err) {
+          logClientWarn('storage_clear_dynamic_key', err, { key });
         }
       }
     }
     try {
       sessionStorage.removeItem('bopoi_nav_history');
       sessionStorage.removeItem('bopoi_chunk_reload_at');
-    } catch {
-      // ignore
+    } catch (err) {
+      logClientWarn('storage_clear_session_keys', err);
     }
-  } catch {
-    // ignore storage errors
+  } catch (err) {
+    logClientWarn('storage_clear_cache', err);
   }
 }
 
@@ -149,7 +155,8 @@ export function safeWriteString(key: string, value: string): boolean {
   try {
     localStorage.setItem(key, value);
     return true;
-  } catch {
+  } catch (firstErr) {
+    logClientWarn('storage_write_string_retry', firstErr, { key });
     for (const expendable of EXPENDABLE_CACHE_KEYS) {
       if (expendable !== key) {
         safeRemoveItem(expendable);
@@ -158,7 +165,8 @@ export function safeWriteString(key: string, value: string): boolean {
     try {
       localStorage.setItem(key, value);
       return true;
-    } catch {
+    } catch (retryErr) {
+      logClientWarn('storage_write_string_failed', retryErr, { key });
       return false;
     }
   }
@@ -178,14 +186,16 @@ export function safeWriteJson(
   let serialized = '';
   try {
     serialized = JSON.stringify(payload);
-  } catch {
+  } catch (err) {
+    logClientWarn('storage_serialize_json', err, { key });
     return false;
   }
 
   try {
     localStorage.setItem(key, serialized);
     return true;
-  } catch {
+  } catch (firstErr) {
+    logClientWarn('storage_write_json_retry', firstErr, { key });
     // QuotaExceededError or private-mode restriction: evict heavy expendable caches and retry
     for (const expendable of EXPENDABLE_CACHE_KEYS) {
       if (expendable !== key) {
@@ -199,7 +209,8 @@ export function safeWriteJson(
           : payload;
       localStorage.setItem(key, JSON.stringify(compactPayload));
       return true;
-    } catch {
+    } catch (retryErr) {
+      logClientWarn('storage_write_json_failed', retryErr, { key });
       return false;
     }
   }

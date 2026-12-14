@@ -22,6 +22,9 @@ import { StartPagePickerModal } from './components/modals/StartPagePickerModal.t
 import { BottomNavBar } from './components/navigation/BottomNavBar.tsx';
 import { ErrorBoundary } from './components/layout/ErrorBoundary.tsx';
 import { useMobileKeyboard } from './hooks/useMobileKeyboard.ts';
+import { useNetworkStatus } from './hooks/useNetworkStatus.ts';
+import { logClientWarn } from './lib/clientNetwork.ts';
+import { WifiOff, Wifi } from 'lucide-react';
 
 import { OnboardingView } from './components/views/OnboardingView.tsx';
 
@@ -44,8 +47,8 @@ function lazyWithRetry<T extends React.ComponentType<any>>(
             window.location.reload();
             return new Promise<{ default: T }>(() => {});
           }
-        } catch {
-          // ignore storage errors
+        } catch (storageErr) {
+          logClientWarn('lazy_chunk_reload_storage', storageErr);
         }
         throw secondErr ?? firstErr;
       }
@@ -202,6 +205,7 @@ const AppContent: React.FC = () => {
   } = useBopoi();
   const isLoggedIn = Boolean(isAuthenticated && user.username && user.username !== 'student');
   const { isKeyboardOpen } = useMobileKeyboard();
+  const { isOnline, justReconnected } = useNetworkStatus();
   const activeAnnouncement = campusAnnouncements.find((a) => a.isActive);
 
   // Ensure all pages cleanly start from the top when navigated to
@@ -370,8 +374,35 @@ const AppContent: React.FC = () => {
         ))}
       </div>
 
+      {/* Network Offline / Reconnected Banner */}
+      {(!isOnline || justReconnected) && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`sticky top-0 z-50 w-full px-4 py-2 text-xs font-bold flex items-center justify-center gap-2 transition-colors ${
+            isOnline
+              ? 'bg-emerald-600 text-white'
+              : 'bg-amber-600 text-white'
+          }`}
+        >
+          {isOnline ? (
+            <>
+              <Wifi className="w-3.5 h-3.5 shrink-0" />
+              <span>Back online — syncing campus updates.</span>
+            </>
+          ) : (
+            <>
+              <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              <span>You&apos;re offline — showing cached posts. Reconnect to send or post.</span>
+            </>
+          )}
+        </div>
+      )}
+
       {/* Mobile / Landing Top Bar */}
-      <SiteHeader />
+      <ErrorBoundary inline widgetName="Top Header">
+        <SiteHeader />
+      </ErrorBoundary>
 
       {/* Main Layout Shell */}
       {isStandaloneView ? (
@@ -382,7 +413,9 @@ const AppContent: React.FC = () => {
         </main>
       ) : isWideWorkspace ? (
         <div className="max-w-[1280px] mx-auto w-full flex justify-center lg:px-4 flex-1 min-w-0">
-          <DesktopNavRail />
+          <ErrorBoundary inline widgetName="Navigation Rail">
+            <DesktopNavRail />
+          </ErrorBoundary>
           <main className="flex-1 min-w-0 max-w-5xl lg:border-x border-[#EAE6F0] dark:border-[#262036] bg-white dark:bg-[#0E0C14] min-h-dvh flex flex-col overflow-x-clip">
             <ErrorBoundary key={activeView} compact onRecoverHome={() => setActiveView('home')}>
               <Suspense fallback={<FastViewSkeleton />}>{renderActiveView()}</Suspense>
@@ -391,7 +424,9 @@ const AppContent: React.FC = () => {
         </div>
       ) : (
         <div className="max-w-[1280px] mx-auto w-full flex justify-center lg:px-4 flex-1 min-w-0">
-          <DesktopNavRail />
+          <ErrorBoundary inline widgetName="Navigation Rail">
+            <DesktopNavRail />
+          </ErrorBoundary>
           <main className="flex-1 min-w-0 max-w-[640px] lg:border-x border-[#EAE6F0] dark:border-[#262036] bg-white dark:bg-[#0E0C14] min-h-dvh flex flex-col overflow-x-clip">
             {activeAnnouncement && !isFullViewportChat && (
               <div
@@ -423,22 +458,44 @@ const AppContent: React.FC = () => {
               <Suspense fallback={<FastViewSkeleton />}>{renderActiveView()}</Suspense>
             </ErrorBoundary>
           </main>
-          <DesktopDiscoveryRail />
+          <ErrorBoundary inline widgetName="Campus Discovery Rail">
+            <DesktopDiscoveryRail />
+          </ErrorBoundary>
         </div>
       )}
 
-      {/* Modals */}
-      <CreateContentModal />
-      <CreateRoomModal />
-      <SharePostModal />
-      <LegalPoliciesModal />
-      <ConfirmActionModal />
-      <ReportTicketModal />
-      <GlobalSearchModal />
-      <StartPagePickerModal />
+      {/* Modals isolated inside widget ErrorBoundaries so modal failures never crash the app */}
+      <ErrorBoundary inline widgetName="Post Composer">
+        <CreateContentModal />
+      </ErrorBoundary>
+      <ErrorBoundary inline widgetName="Room Creator">
+        <CreateRoomModal />
+      </ErrorBoundary>
+      <ErrorBoundary inline widgetName="Share Dialog">
+        <SharePostModal />
+      </ErrorBoundary>
+      <ErrorBoundary inline widgetName="Policy Viewer">
+        <LegalPoliciesModal />
+      </ErrorBoundary>
+      <ErrorBoundary inline widgetName="Confirmation Dialog">
+        <ConfirmActionModal />
+      </ErrorBoundary>
+      <ErrorBoundary inline widgetName="Safety Report Dialog">
+        <ReportTicketModal />
+      </ErrorBoundary>
+      <ErrorBoundary inline widgetName="Search Dialog">
+        <GlobalSearchModal />
+      </ErrorBoundary>
+      <ErrorBoundary inline widgetName="Start Page Picker">
+        <StartPagePickerModal />
+      </ErrorBoundary>
 
       {/* Mobile-First 5-Tab Navigation Bar for app views (hidden on lg+ and while typing on mobile keyboard) */}
-      {!isStandaloneView && !isKeyboardOpen && <BottomNavBar />}
+      {!isStandaloneView && !isKeyboardOpen && (
+        <ErrorBoundary inline widgetName="Bottom Navigation">
+          <BottomNavBar />
+        </ErrorBoundary>
+      )}
 
       {/* Website Footer ONLY on public pre-login landing page */}
       {activeView === 'landing' && <SiteFooter />}

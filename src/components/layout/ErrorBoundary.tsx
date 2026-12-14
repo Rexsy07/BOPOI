@@ -1,11 +1,15 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { AlertTriangle, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import { clearBopoiCacheStorage, safeWriteString } from '../../utils/safeStorage.ts';
+import { logClientWarn } from '../../lib/clientNetwork.ts';
 
 interface Props {
   children: ReactNode;
   compact?: boolean;
+  inline?: boolean;
+  widgetName?: string;
   onRecoverHome?: () => void;
+  onReset?: () => void;
 }
 
 interface State {
@@ -35,7 +39,9 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error('Bopoi UI Error caught by boundary:', error, errorInfo);
+    logClientWarn(`error_boundary:${this.props.widgetName || 'app'}`, error, {
+      componentStackHead: String(errorInfo?.componentStack || '').slice(0, 220),
+    });
   }
 
   private handleTryAgain = () => {
@@ -43,7 +49,8 @@ export class ErrorBoundary extends Component<Props, State> {
       const hash = window.location.hash.replace(/^#\/?/, '').trim();
       if (
         this.props.onRecoverHome ||
-        (hash &&
+        (!this.props.inline &&
+          hash &&
           (hash.startsWith('post-') ||
             hash.startsWith('room-') ||
             hash === 'post-detail' ||
@@ -54,10 +61,13 @@ export class ErrorBoundary extends Component<Props, State> {
         safeWriteString('bopoi_active_view', 'home');
         window.history.replaceState({ view: 'home' }, '', `${window.location.pathname}#home`);
       }
-    } catch {
-      // ignore storage/history errors
+    } catch (err) {
+      logClientWarn('error_boundary_try_again_nav', err);
     }
     this.setState({ hasError: false, error: null });
+    if (this.props.onReset) {
+      this.props.onReset();
+    }
     if (this.props.onRecoverHome) {
       this.props.onRecoverHome();
     }
@@ -72,8 +82,8 @@ export class ErrorBoundary extends Component<Props, State> {
     clearBopoiCacheStorage();
     try {
       window.history.replaceState({ view: 'home' }, '', `${window.location.pathname}#home`);
-    } catch {
-      // ignore history errors
+    } catch (err) {
+      logClientWarn('error_boundary_reset_history', err);
     }
     this.setState({ hasError: false, error: null });
     window.location.reload();
@@ -82,6 +92,39 @@ export class ErrorBoundary extends Component<Props, State> {
   public render() {
     if (this.state.hasError) {
       const chunkErr = isChunkError(this.state.error);
+
+      if (this.props.inline) {
+        return (
+          <div className="rounded-2xl border border-[#EAE6F0] dark:border-[#262036] bg-[#FAF9FC] dark:bg-[#171322] p-4 text-center space-y-2.5">
+            <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
+              <AlertTriangle className="w-4 h-4" />
+            </div>
+            <div className="space-y-0.5">
+              <p className="text-xs font-black text-[#191525] dark:text-[#F4F2FA]">
+                {this.props.widgetName ? `${this.props.widgetName} paused` : 'Section unavailable'}
+              </p>
+              <p className="text-[11px] text-[#706B7D] dark:text-[#9E97B3]">
+                {chunkErr
+                  ? 'A newer version was deployed. Reload once to refresh.'
+                  : 'This widget ran into a hiccup without affecting the rest of your screen.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={chunkErr ? this.handleReload : this.handleTryAgain}
+              className="min-h-[36px] px-3.5 py-1.5 bg-[#5420F5] hover:bg-[#4314E2] text-white rounded-xl text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5"
+            >
+              {chunkErr ? (
+                <RefreshCw className="w-3.5 h-3.5" />
+              ) : (
+                <RotateCcw className="w-3.5 h-3.5" />
+              )}
+              <span>{chunkErr ? 'Reload App' : 'Try Again'}</span>
+            </button>
+          </div>
+        );
+      }
+
       return (
         <div
           className={`${
@@ -94,7 +137,11 @@ export class ErrorBoundary extends Component<Props, State> {
             </div>
             <div className="space-y-1.5">
               <h2 className="text-base font-black text-[#191525] dark:text-[#F4F2FA]">
-                {chunkErr ? 'New update available' : 'Something went wrong'}
+                {chunkErr
+                  ? 'New update available'
+                  : this.props.widgetName
+                  ? `${this.props.widgetName} ran into an issue`
+                  : 'Something went wrong'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-[#9E97B3]">
                 {chunkErr

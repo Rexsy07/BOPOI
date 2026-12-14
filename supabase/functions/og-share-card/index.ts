@@ -44,9 +44,17 @@ Deno.serve(async (req: Request) => {
     const rawUsername = (url.searchParams.get('username') || '').replace(/^@/, '').trim();
     const rawPostId = (url.searchParams.get('postId') || '').trim();
 
-    const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-    const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY')!;
-    const supabase = createClient(supabaseUrl, supabaseAnonKey);
+    const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
+    const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY') || '';
+    if (!supabaseUrl || !supabaseAnonKey) {
+      return new Response(JSON.stringify({ error: 'Share card backend unconfigured' }), {
+        status: 503,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
 
     let title = 'Bopoi — Campus Confessions, Polls & Anonymous Q&A';
     let subtitle = 'Send anonymous messages, vote on live polls, and join campus rooms.';
@@ -109,7 +117,8 @@ Deno.serve(async (req: Request) => {
         'Cache-Control': 'public, max-age=3600',
       },
     });
-  } catch {
+  } catch (err) {
+    console.error('[og-share-card] Generation error:', err instanceof Error ? err.message : String(err));
     return new Response(JSON.stringify({ error: 'Unable to generate share card' }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },

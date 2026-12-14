@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   Copy,
@@ -9,6 +9,7 @@ import {
   Link2,
 } from 'lucide-react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
+import { logClientWarn } from '../../lib/clientNetwork.ts';
 import { BopoiAnonymousAvatar } from '../brand/BopoiAnonymousAvatar.tsx';
 import { CampusCharacterAvatar } from '../brand/character/index.ts';
 import { VerifiedCreatorBadge } from '../ui/VerifiedCreatorBadge.tsx';
@@ -31,6 +32,13 @@ export const SharePostModal: React.FC = () => {
   } = useBopoi();
 
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!sharingPost) return;
@@ -73,8 +81,10 @@ export const SharePostModal: React.FC = () => {
       setCopied(true);
       incrementPostShare(sharingPost.id);
       showToast('Direct post link copied to clipboard!', 'success');
-      setTimeout(() => setCopied(false), 2500);
-    } catch {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopied(false), 2500);
+    } catch (err) {
+      logClientWarn('share_post_copy_link', err);
       showToast(`Link: ${shareUrl}`, 'info');
     }
   };
@@ -89,8 +99,11 @@ export const SharePostModal: React.FC = () => {
         });
         incrementPostShare(sharingPost.id);
         showToast('Shared successfully!', 'success');
-      } catch {
-        // User cancelled native share sheet
+      } catch (err) {
+        if (!(err instanceof Error && err.name === 'AbortError')) {
+          logClientWarn('share_post_native', err);
+          handleCopyLink();
+        }
       }
     } else {
       handleCopyLink();

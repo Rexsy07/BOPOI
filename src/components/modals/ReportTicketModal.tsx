@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, Flag, Loader2, Check, MessageCircle } from 'lucide-react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
 import { ModerationReport } from '../../types/index.ts';
@@ -37,6 +37,14 @@ export const ReportTicketModal: React.FC = () => {
   const [details, setDetails] = useState('');
   const [submitStage, setSubmitStage] = useState<'idle' | 'submitting' | 'done'>('idle');
   const [createdReport, setCreatedReport] = useState<ModerationReport | null>(null);
+  const submittingRef = useRef(false);
+  const submitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (submitTimerRef.current) clearTimeout(submitTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (reportModalTarget) {
@@ -48,6 +56,7 @@ export const ReportTicketModal: React.FC = () => {
       setDetails('');
       setSubmitStage('idle');
       setCreatedReport(null);
+      submittingRef.current = false;
     }
   }, [reportModalTarget]);
 
@@ -70,7 +79,7 @@ export const ReportTicketModal: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitStage !== 'idle') return;
+    if (submittingRef.current || submitStage !== 'idle') return;
 
     if (requiresDetails && !details.trim()) {
       showToast(
@@ -82,20 +91,26 @@ export const ReportTicketModal: React.FC = () => {
       return;
     }
 
+    submittingRef.current = true;
     setSubmitStage('submitting');
 
-    setTimeout(() => {
-      let result: ModerationReport | null = null;
-      if (isSupportTicket) {
-        result = submitSupportTicket(selectedReason, details.trim());
-      } else if (reportModalTarget.targetType === 'anonymous_message') {
-        result = reportMessage(reportModalTarget.targetId, selectedReason, details.trim());
-      } else {
-        result = reportPost(reportModalTarget.targetId, selectedReason, details.trim());
-      }
+    submitTimerRef.current = setTimeout(() => {
+      submitTimerRef.current = null;
+      try {
+        let result: ModerationReport | null = null;
+        if (isSupportTicket) {
+          result = submitSupportTicket(selectedReason, details.trim());
+        } else if (reportModalTarget.targetType === 'anonymous_message') {
+          result = reportMessage(reportModalTarget.targetId, selectedReason, details.trim());
+        } else {
+          result = reportPost(reportModalTarget.targetId, selectedReason, details.trim());
+        }
 
-      setCreatedReport(result);
-      setSubmitStage('done');
+        setCreatedReport(result);
+        setSubmitStage('done');
+      } finally {
+        submittingRef.current = false;
+      }
     }, 300);
   };
 

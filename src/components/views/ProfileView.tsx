@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
 import { MessageAnswer, ModerationReport } from '../../types/index.ts';
+import { logClientWarn } from '../../lib/clientNetwork.ts';
 import { RegisterView, CAMPUS_OPTIONS } from './RegisterView.tsx';
 import { VerifiedCreatorBadge } from '../ui/VerifiedCreatorBadge.tsx';
 import { MentionText } from '../ui/MentionText.tsx';
@@ -304,7 +305,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ initialTab = 'posts' }
           text: `Send me anonymous messages on Bopoi!`,
           url,
         })
-        .catch(() => {});
+        .catch((err) => {
+          if (!(err instanceof Error && err.name === 'AbortError')) {
+            logClientWarn('profile_share_sheet', err);
+            handleCopy();
+          }
+        });
     } else {
       handleCopy();
     }

@@ -22,19 +22,36 @@ import {
 import { handleAnonymousSignup } from './server/authHandlers.ts';
 import { fetchKlipyCatalog } from './server/klipy.ts';
 import { sanitizeSafeMediaUrl, sanitizeHexColor } from './src/utils/urlSanitizer.ts';
+import { StartupEnvError, validateServerEnv } from './src/server/env.ts';
+import { logServerError, logServerInfo, logServerWarn } from './src/server/logger.ts';
+import { buildProductionCsp, createExpressApiSecurityMiddleware } from './server/security.ts';
+import {
+  gifQuerySchema,
+  parseAndValidateBody,
+  reportCreateSchema,
+  reportMessageSchema,
+  reportReadSchema,
+  reportResolveSchema,
+  reportsGetQuerySchema,
+  roomSendMessageSchema,
+  roomSyncIconSchema,
+  roomUploadMediaSchema,
+  validateQueryParams,
+} from './server/validation.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOM_MEDIA_DIR = path.resolve('/tmp/bopoi-room-media');
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SAFE_USERNAME_REGEX = /^[a-zA-Z0-9_]{1,40}$/;
+let processHandlersBound = false;
 
 try {
   if (!fs.existsSync(ROOM_MEDIA_DIR)) {
     fs.mkdirSync(ROOM_MEDIA_DIR, { recursive: true });
   }
-} catch {
-  // Ignore if read-only fs
+} catch (err) {
+  logServerWarn('server', 'Unable to initialize room media directory', err);
 }
 
 interface AuthenticatedCaller {
@@ -78,7 +95,8 @@ async function authenticateRequest(
       isAdmin,
       isSuspended,
     };
-  } catch {
+  } catch (err) {
+    logServerWarn('auth', 'authenticateRequest failed', err);
     return null;
   }
 }
@@ -211,17 +229,48 @@ function createRateLimiter(windowMs: number, maxRequests: number) {
 }
 
 async function startServer() {
-  const app = express();
-  const PORT = Number(process.env.PORT) || 3000;
+  if (!processHandlersBound) {
+    processHandlersBound = true;
+    process.on('unhandledRejection', (reason) => {
+      logServerError('process', 'Unhandled promise rejection captured', reason);
+    });
+    process.on('uncaughtException', (err) => {
+      logServerError('process', 'Uncaught exception captured', err);
+    });
+  }
 
+  let env;
+  try {
+    env = validateServerEnv();
+  } catch (err) {
+    if (err instanceof StartupEnvError) {
+      logServerError('env', err.message, err);
+    } else {
+      logServerError('env', 'Unexpected error during environment validation', err);
+    }
+    throw err;
+  }
+
+  const app = express();
+  const PORT = env.PORT;
+  const isProd = process.env.NODE_ENV === 'production';
+  const productionCsp = buildProductionCsp(env.SUPABASE_URL);
+
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
-      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), interest-cohort=()');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    if (req.secure || req.headers['x-forwarded-proto'] === 'https' || isProd) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
+    }
+    if (isProd && !req.path.startsWith('/api/')) {
+      res.setHeader('X-Frame-Options', 'DENY');
+      res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+      res.setHeader('Content-Security-Policy', productionCsp);
     }
     next();
   });
@@ -230,6 +279,7 @@ async function startServer() {
   const strictApiLimiter = createRateLimiter(60_000, 30);
   const uploadJsonMiddleware = express.json({ limit: '35mb' });
 
+  app.use('/api', createExpressApiSecurityMiddleware());
   app.use('/api', standardApiLimiter);
   app.use(express.json({ limit: '1mb' }));
 
@@ -287,7 +337,13 @@ async function startServer() {
   // ==========================================================================
   app.post('/api/rooms/sync-icon', strictApiLimiter, async (req, res) => {
     try {
-      const { roomId, roomName, iconEmoji, iconBg } = req.body || {};
+      const parsedBody = parseAndValidateBody(req, roomSyncIconSchema);
+      if (!parsedBody.ok) {
+        res.status(400).json({ ok: false, error: parsedBody.error });
+        return;
+      }
+
+      const { roomId, roomName, iconEmoji, iconBg } = parsedBody.data;
       const cleanIcon = sanitizeRoomIconPayload(iconEmoji, iconBg);
       if (!cleanIcon) {
         res.status(400).json({ ok: false, error: 'Valid room icon payload is required' });
@@ -319,7 +375,7 @@ async function startServer() {
           .select('id, creator_user_id')
           .eq('id', String(roomId))
           .maybeSingle();
-        if (data) targetRoom = data as any;
+        if (data) targetRoom = data as { id: string; creator_user_id: string | null };
       }
 
       if (!targetRoom && roomName && String(roomName).trim()) {
@@ -328,7 +384,7 @@ async function startServer() {
           .select('id, creator_user_id')
           .ilike('name', String(roomName).trim())
           .maybeSingle();
-        if (data) targetRoom = data as any;
+        if (data) targetRoom = data as { id: string; creator_user_id: string | null };
       }
 
       if (!targetRoom) {
@@ -353,11 +409,16 @@ async function startServer() {
         .eq('id', targetRoom.id)
         .select('id');
 
+      if (error) {
+        logServerWarn('rooms.syncIcon', 'Supabase update failed', error);
+      }
+
       res.json({
         ok: true,
         persisted: !error && Array.isArray(rows) && rows.length > 0,
       });
-    } catch {
+    } catch (err) {
+      logServerError('rooms.syncIcon', 'Room icon sync failed', err);
       res.status(500).json({ ok: false, error: 'Room icon sync failed' });
     }
   });
@@ -384,11 +445,13 @@ async function startServer() {
           }
         }
 
-        const { dataUrl, mimeType, mediaType, roomId } = req.body || {};
-        if (!dataUrl || typeof dataUrl !== 'string') {
-          res.status(400).json({ ok: false, error: 'dataUrl is required' });
+        const parsedBody = parseAndValidateBody(req, roomUploadMediaSchema);
+        if (!parsedBody.ok) {
+          res.status(400).json({ ok: false, error: parsedBody.error });
           return;
         }
+
+        const { dataUrl, mimeType, mediaType, roomId } = parsedBody.data;
 
         const base64MarkerIdx = dataUrl.indexOf(';base64,');
         if (!dataUrl.startsWith('data:') || base64MarkerIdx === -1) {
@@ -468,8 +531,8 @@ async function startServer() {
                   return;
                 }
               }
-            } catch {
-              // Try next bucket or fallback to local server media streaming below
+            } catch (err) {
+              logServerWarn('rooms.uploadMedia', `Supabase bucket ${bucketName} upload failed; trying next fallback`, err);
             }
           }
         }
@@ -488,7 +551,8 @@ async function startServer() {
           mediaType: resolvedType,
           source: 'server-media-store',
         });
-      } catch {
+      } catch (err) {
+        logServerError('rooms.uploadMedia', 'Media upload failed', err);
         res.status(500).json({ ok: false, error: 'Media upload failed' });
       }
     }
@@ -496,6 +560,12 @@ async function startServer() {
 
   app.post('/api/rooms/send-message', strictApiLimiter, async (req, res) => {
     try {
+      const parsedBody = parseAndValidateBody(req, roomSendMessageSchema);
+      if (!parsedBody.ok) {
+        res.status(400).json({ ok: false, error: parsedBody.error });
+        return;
+      }
+
       const {
         roomId,
         authorName,
@@ -509,12 +579,7 @@ async function startServer() {
         replyToId,
         replyToAuthorName,
         replyToText,
-      } = req.body || {};
-
-      if (!roomId || typeof text !== 'string') {
-        res.status(400).json({ ok: false, error: 'roomId and text are required' });
-        return;
-      }
+      } = parsedBody.data;
 
       const trimmedText = text.slice(0, 4000);
       const mediaMatch = trimmedText.match(
@@ -594,14 +659,19 @@ async function startServer() {
           reply_to_text: replyToText ? String(replyToText).slice(0, 280) : null,
         })
         .select('id')
-        .single();
+        .maybeSingle();
+
+      if (error) {
+        logServerWarn('rooms.sendMessage', 'Supabase insert failed', error);
+      }
 
       res.json({
         ok: !error && Boolean(inserted?.id),
         persisted: !error && Boolean(inserted?.id),
         id: inserted?.id || null,
       });
-    } catch {
+    } catch (err) {
+      logServerError('rooms.sendMessage', 'Room message persist failed', err);
       res.status(500).json({ ok: false, error: 'Room message persist failed' });
     }
   });
@@ -667,6 +737,11 @@ async function startServer() {
         }
         const chunksize = end - start + 1;
         const fileStream = fs.createReadStream(filePath, { start, end });
+        fileStream.on('error', (streamErr) => {
+          logServerError('rooms.mediaStream', 'Range stream read failed', streamErr);
+          if (!res.headersSent) res.status(500).end();
+          else res.destroy();
+        });
         res.writeHead(206, {
           'Content-Range': `bytes ${start}-${end}/${fileSize}`,
           'Accept-Ranges': 'bytes',
@@ -688,9 +763,16 @@ async function startServer() {
         'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'public, max-age=86400',
       });
-      fs.createReadStream(filePath).pipe(res);
-    } catch {
-      res.status(500).end();
+      const fullStream = fs.createReadStream(filePath);
+      fullStream.on('error', (streamErr) => {
+        logServerError('rooms.mediaStream', 'Full stream read failed', streamErr);
+        if (!res.headersSent) res.status(500).end();
+        else res.destroy();
+      });
+      fullStream.pipe(res);
+    } catch (err) {
+      logServerError('rooms.mediaStream', 'Failed to serve room media', err);
+      if (!res.headersSent) res.status(500).end();
     }
   });
 
@@ -705,7 +787,8 @@ async function startServer() {
       const raw = fs.readFileSync(REPORTS_STORE_FILE, 'utf-8');
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? parsed : [];
-    } catch {
+    } catch (err) {
+      logServerWarn('reports.store', 'Failed reading local reports store', err);
       return [];
     }
   };
@@ -713,8 +796,8 @@ async function startServer() {
   const writeServerReportsStore = (items: any[]) => {
     try {
       fs.writeFileSync(REPORTS_STORE_FILE, JSON.stringify(items.slice(0, 500)), 'utf-8');
-    } catch {
-      // Ignore read-only fs errors
+    } catch (err) {
+      logServerWarn('reports.store', 'Failed writing local reports store', err);
     }
   };
 
@@ -751,7 +834,8 @@ async function startServer() {
             typeof parsed.moderatorLastReadAt === 'number' ? parsed.moderatorLastReadAt : undefined,
           ticketMessages: Array.isArray(parsed.messages) ? parsed.messages : [],
         };
-      } catch {
+      } catch (err) {
+        logServerWarn('reports.envelope', 'Failed parsing report case envelope JSON', err);
         return { adminNotes: raw, ticketMessages: [] as any[] };
       }
     }
@@ -782,6 +866,15 @@ async function startServer() {
 
   app.get('/api/reports', async (req, res) => {
     try {
+      const parsedQuery = validateQueryParams(
+        req.query as Record<string, unknown>,
+        reportsGetQuerySchema
+      );
+      if (!parsedQuery.ok) {
+        res.status(400).json({ ok: false, error: parsedQuery.error });
+        return;
+      }
+
       const sb = getServerSupabase();
       const caller = sb ? await authenticateRequest(req, sb) : null;
       if (sb && !caller) {
@@ -789,17 +882,18 @@ async function startServer() {
         return;
       }
 
-      const wantsAdmin = req.query.isAdmin === 'true';
+      const wantsAdmin = parsedQuery.data.isAdmin === 'true';
       if (sb && wantsAdmin && !caller?.isAdmin) {
         res.status(403).json({ ok: false, error: 'Admin privileges required' });
         return;
       }
 
-      const effectiveUserId = sb && caller ? caller.user.id : String(req.query.userId || '').trim();
+      const effectiveUserId =
+        sb && caller ? caller.user.id : String(parsedQuery.data.userId || '').trim();
       const effectiveUsername =
         sb && caller
           ? String(caller.profile?.username || '').trim().toLowerCase()
-          : String(req.query.username || '').trim().toLowerCase();
+          : String(parsedQuery.data.username || '').trim().toLowerCase();
 
       const localStore = readServerReportsStore();
       let remoteRows: any[] = [];
@@ -822,8 +916,8 @@ async function startServer() {
               .limit(100);
             if (Array.isArray(data)) remoteRows = data.map(mapSupabaseReportRow);
           }
-        } catch {
-          // Fall back cleanly to scoped local store
+        } catch (err) {
+          logServerWarn('reports.list', 'Supabase reports fetch failed; falling back to local store', err);
         }
       }
 
@@ -873,13 +967,20 @@ async function startServer() {
         (a, b) => (b.createdTimestamp || 0) - (a.createdTimestamp || 0)
       );
       res.json({ ok: true, reports });
-    } catch {
+    } catch (err) {
+      logServerError('reports.list', 'Failed to fetch reports', err);
       res.status(500).json({ ok: false, error: 'Failed to fetch reports' });
     }
   });
 
   app.post('/api/reports/create', strictApiLimiter, async (req, res) => {
     try {
+      const parsedBody = parseAndValidateBody(req, reportCreateSchema);
+      if (!parsedBody.ok) {
+        res.status(400).json({ ok: false, error: parsedBody.error });
+        return;
+      }
+
       const sb = getServerSupabase();
       const caller = sb ? await authenticateRequest(req, sb) : null;
       if (sb && !caller) {
@@ -887,11 +988,7 @@ async function startServer() {
         return;
       }
 
-      const rawReport = req.body?.report;
-      if (!rawReport || !rawReport.id) {
-        res.status(400).json({ ok: false, error: 'report payload is required' });
-        return;
-      }
+      const rawReport = parsedBody.data.report;
 
       const sanitizedReport = {
         ...rawReport,
@@ -938,19 +1035,26 @@ async function startServer() {
           if (inserted?.id) {
             canonicalId = inserted.id;
           }
-        } catch {
-          // Local server store already saved it
+        } catch (err) {
+          logServerWarn('reports.create', 'Supabase report insert failed; persisted locally', err);
         }
       }
 
       res.json({ ok: true, id: canonicalId });
-    } catch {
+    } catch (err) {
+      logServerError('reports.create', 'Failed to create report', err);
       res.status(500).json({ ok: false, error: 'Failed to create report' });
     }
   });
 
   app.post('/api/reports/message', strictApiLimiter, async (req, res) => {
     try {
+      const parsedBody = parseAndValidateBody(req, reportMessageSchema);
+      if (!parsedBody.ok) {
+        res.status(400).json({ ok: false, error: parsedBody.error });
+        return;
+      }
+
       const sb = getServerSupabase();
       const caller = sb ? await authenticateRequest(req, sb) : null;
       if (sb && !caller) {
@@ -958,11 +1062,7 @@ async function startServer() {
         return;
       }
 
-      const { reportId, message, fullReport } = req.body || {};
-      if (!reportId || !message || typeof message.text !== 'string') {
-        res.status(400).json({ ok: false, error: 'reportId and message are required' });
-        return;
-      }
+      const { reportId, message, fullReport } = parsedBody.data;
 
       const senderRole = message.senderRole === 'moderator' ? 'moderator' : 'reporter';
       if (sb && caller && senderRole === 'moderator' && !caller.isAdmin) {
@@ -1067,19 +1167,26 @@ async function startServer() {
               is_anonymous: false,
             });
           }
-        } catch {
-          // Local store still synced
+        } catch (err) {
+          logServerWarn('reports.message', 'Supabase ticket message sync failed; local store synced', err);
         }
       }
 
       res.json({ ok: true, report: updatedReport });
-    } catch {
+    } catch (err) {
+      logServerError('reports.message', 'Failed to save report message', err);
       res.status(500).json({ ok: false, error: 'Failed to save report message' });
     }
   });
 
   app.post('/api/reports/read', async (req, res) => {
     try {
+      const parsedBody = parseAndValidateBody(req, reportReadSchema);
+      if (!parsedBody.ok) {
+        res.status(400).json({ ok: false, error: parsedBody.error });
+        return;
+      }
+
       const sb = getServerSupabase();
       const caller = sb ? await authenticateRequest(req, sb) : null;
       if (sb && !caller) {
@@ -1087,11 +1194,7 @@ async function startServer() {
         return;
       }
 
-      const { reportId, viewerRole, timestamp } = req.body || {};
-      if (!reportId || (viewerRole !== 'reporter' && viewerRole !== 'moderator')) {
-        res.status(400).json({ ok: false, error: 'reportId and valid viewerRole are required' });
-        return;
-      }
+      const { reportId, viewerRole, timestamp } = parsedBody.data;
 
       if (sb && caller && viewerRole === 'moderator' && !caller.isAdmin) {
         res.status(403).json({ ok: false, error: 'Admin privileges required' });
@@ -1113,13 +1216,20 @@ async function startServer() {
         writeServerReportsStore(store);
       }
       res.json({ ok: true });
-    } catch {
+    } catch (err) {
+      logServerError('reports.read', 'Failed to mark report read', err);
       res.status(500).json({ ok: false, error: 'Failed to mark report read' });
     }
   });
 
   app.post('/api/reports/resolve', strictApiLimiter, async (req, res) => {
     try {
+      const parsedBody = parseAndValidateBody(req, reportResolveSchema);
+      if (!parsedBody.ok) {
+        res.status(400).json({ ok: false, error: parsedBody.error });
+        return;
+      }
+
       const sb = getServerSupabase();
       const caller = sb ? await authenticateRequest(req, sb) : null;
       if (sb && !caller) {
@@ -1131,11 +1241,7 @@ async function startServer() {
         return;
       }
 
-      const { reportId, status, systemMessage, adminNotes, fullReport } = req.body || {};
-      if (!reportId || !['pending', 'resolved', 'dismissed'].includes(String(status))) {
-        res.status(400).json({ ok: false, error: 'reportId and valid status are required' });
-        return;
-      }
+      const { reportId, status, systemMessage, adminNotes, fullReport } = parsedBody.data;
 
       const store = readServerReportsStore();
       const idx = store.findIndex((r) => r.id === reportId);
@@ -1195,13 +1301,14 @@ async function startServer() {
               is_anonymous: false,
             });
           }
-        } catch {
-          // Local store synced
+        } catch (err) {
+          logServerWarn('reports.resolve', 'Supabase ticket resolve sync failed; local store synced', err);
         }
       }
 
       res.json({ ok: true, report: updatedReport });
-    } catch {
+    } catch (err) {
+      logServerError('reports.resolve', 'Failed to resolve report', err);
       res.status(500).json({ ok: false, error: 'Failed to resolve report' });
     }
   });
@@ -1211,18 +1318,21 @@ async function startServer() {
   // ==========================================================================
   app.get('/api/gifs/trending', async (req, res) => {
     try {
-      const page = Math.max(1, Number(req.query.page) || 1);
-      const perPage = Math.min(36, Math.max(6, Number(req.query.per_page) || 24));
-      const customerId = String(req.query.customer_id || 'bopoi_social_user').slice(0, 64);
+      const parsed = validateQueryParams(req.query as Record<string, unknown>, gifQuerySchema);
+      if (!parsed.ok) {
+        res.status(400).json({ ok: false, error: parsed.error, items: [] });
+        return;
+      }
 
       const result = await fetchKlipyCatalog({
         mode: 'trending',
-        page,
-        perPage,
-        customerId,
+        page: parsed.data.page,
+        perPage: parsed.data.per_page,
+        customerId: parsed.data.customer_id,
       });
       res.status(result.status).json(result);
-    } catch {
+    } catch (err) {
+      logServerError('gifs.trending', 'Failed to fetch trending GIFs', err);
       res.status(500).json({
         ok: false,
         configured: Boolean((process.env.KLIPY_API_KEY || '').trim()),
@@ -1234,20 +1344,23 @@ async function startServer() {
 
   app.get('/api/gifs/search', async (req, res) => {
     try {
-      const q = String(req.query.q || '').trim();
-      const page = Math.max(1, Number(req.query.page) || 1);
-      const perPage = Math.min(36, Math.max(6, Number(req.query.per_page) || 24));
-      const customerId = String(req.query.customer_id || 'bopoi_social_user').slice(0, 64);
+      const parsed = validateQueryParams(req.query as Record<string, unknown>, gifQuerySchema);
+      if (!parsed.ok) {
+        res.status(400).json({ ok: false, error: parsed.error, items: [] });
+        return;
+      }
 
+      const q = parsed.data.q.trim();
       const result = await fetchKlipyCatalog({
         mode: q ? 'search' : 'trending',
         q,
-        page,
-        perPage,
-        customerId,
+        page: parsed.data.page,
+        perPage: parsed.data.per_page,
+        customerId: parsed.data.customer_id,
       });
       res.status(result.status).json(result);
-    } catch {
+    } catch (err) {
+      logServerError('gifs.search', 'Failed to search GIFs', err);
       res.status(500).json({
         ok: false,
         configured: Boolean((process.env.KLIPY_API_KEY || '').trim()),
@@ -1256,6 +1369,31 @@ async function startServer() {
       });
     }
   });
+
+  // Global /api JSON error handler (malformed JSON body, oversized payload, uncaught route errors)
+  app.use(
+    '/api',
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      const anyErr = err as { type?: string; status?: number; statusCode?: number; message?: string };
+      if (anyErr?.type === 'entity.parse.failed' || (err instanceof SyntaxError && anyErr?.status === 400)) {
+        res.status(400).json({ ok: false, error: 'Malformed JSON request body' });
+        return;
+      }
+      if (anyErr?.type === 'entity.too.large' || anyErr?.status === 413 || anyErr?.statusCode === 413) {
+        res.status(413).json({ ok: false, error: 'Request payload too large' });
+        return;
+      }
+      logServerError('api.error', `Unhandled API error on ${req.method} ${req.originalUrl}`, err);
+      if (!res.headersSent) {
+        res.status(500).json({ ok: false, error: 'Internal server error' });
+      }
+    }
+  );
 
   // Mount Vite dev server middleware or static production build
   if (process.env.NODE_ENV !== 'production') {
@@ -1339,8 +1477,8 @@ async function startServer() {
             res.setHeader('Content-Length', String(gz.length));
             res.removeHeader('etag');
             return origEnd(gz, cb);
-          } catch {
-            // Fall back to uncompressed stripped payload
+          } catch (err) {
+            logServerWarn('vite.gzip', 'Failed gzip compression on dev bundle; serving uncompressed', err);
           }
         }
 
@@ -1360,14 +1498,17 @@ async function startServer() {
   } else {
     const distPath = path.join(__dirname, 'dist');
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
+    app.get(/.*/, (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[Bopoi Argon Engine] Full-stack server listening on http://0.0.0.0:${PORT}`);
+    logServerInfo('server', `Bopoi Argon Engine listening on http://0.0.0.0:${PORT}`);
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  logServerError('server', 'Fatal startup failure', err);
+  process.exit(1);
+});

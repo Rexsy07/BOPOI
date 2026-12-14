@@ -1,3 +1,5 @@
+import { fetchWithTimeout, logServerWarn } from '../src/server/logger.js';
+
 export interface NormalizedKlipyGifItem {
   id: string;
   title: string;
@@ -32,9 +34,14 @@ async function cacheGet(key: string): Promise<{ items: NormalizedKlipyGifItem[];
   if (!url || !token) return null;
 
   try {
-    const res = await fetch(`${url}/get/${encodeURIComponent(key)}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const res = await fetchWithTimeout(
+      `${url}/get/${encodeURIComponent(key)}`,
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      },
+      2500,
+      'Klipy Redis GET'
+    );
     if (!res.ok) return null;
     const json: any = await res.json();
     if (!json?.result) return null;
@@ -44,7 +51,8 @@ async function cacheGet(key: string): Promise<{ items: NormalizedKlipyGifItem[];
       return parsed;
     }
     return null;
-  } catch {
+  } catch (err) {
+    logServerWarn('klipy', 'Remote cache lookup failed; continuing without cache', err);
     return null;
   }
 }
@@ -61,16 +69,21 @@ async function cacheSetEx(
   if (!url || !token) return;
 
   try {
-    await fetch(`${url}/set/${encodeURIComponent(key)}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
+    await fetchWithTimeout(
+      `${url}/set/${encodeURIComponent(key)}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ value: JSON.stringify(value), ex: ttlSeconds }),
       },
-      body: JSON.stringify({ value: JSON.stringify(value), ex: ttlSeconds }),
-    });
-  } catch {
-    // ignore transient Redis cache errors
+      2500,
+      'Klipy Redis SET'
+    );
+  } catch (err) {
+    logServerWarn('klipy', 'Remote cache write failed; memory cache retained', err);
   }
 }
 
@@ -84,7 +97,8 @@ function normalizeUrl(rawUrl?: unknown): string | undefined {
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
       return parsed.toString();
     }
-  } catch {
+  } catch (err) {
+    logServerWarn('klipy.url', 'Discarded malformed Klipy URL', err);
     return undefined;
   }
   return undefined;
@@ -239,12 +253,33 @@ export async function fetchKlipyCatalog(params: {
       ? `https://api.klipy.com/api/v1/${encodeURIComponent(apiKey)}/gifs/trending?${qs.toString()}`
       : `https://api.klipy.com/api/v1/${encodeURIComponent(apiKey)}/gifs/search?${qs.toString()}`;
 
-  const upstream = await fetch(endpoint, {
-    headers: { Accept: 'application/json' },
-  });
+  let upstream: Response;
+  try {
+    upstream = await fetchWithTimeout(
+      endpoint,
+      {
+        headers: { Accept: 'application/json' },
+      },
+      8000,
+      'Klipy GIF API'
+    );
+  } catch (err) {
+    logServerWarn('klipy', 'Klipy upstream request timed out or failed', err);
+    return {
+      ok: false,
+      configured: true,
+      status: 504,
+      error: 'GIF service timed out. Please try again.',
+      items: [],
+      hasNext: false,
+    };
+  }
 
   if (!upstream.ok) {
-    await upstream.text().catch(() => '');
+    await upstream.text().catch((readErr) => {
+      logServerWarn('klipy', 'Failed draining non-OK Klipy body', readErr);
+      return '';
+    });
     return {
       ok: false,
       configured: true,

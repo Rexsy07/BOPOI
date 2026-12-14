@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
 import { SocialPost } from '../../types/index.ts';
+import { logClientWarn } from '../../lib/clientNetwork.ts';
 import {
   supabase,
   computeRelatedSocialPosts,
@@ -64,6 +65,13 @@ export const PostDetailView: React.FC = () => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [repostMenuOpen, setRepostMenuOpen] = useState(false);
   const [heartPopKey, setHeartPopKey] = useState(0);
+  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!menuOpen && !repostMenuOpen) return;
@@ -167,7 +175,9 @@ export const PostDetailView: React.FC = () => {
   const handleCopyLink = () => {
     const url = `${window.location.origin}/?post=${activePost.id}#post-${activePost.id}`;
     if (navigator.clipboard) {
-      navigator.clipboard.writeText(url).catch(() => {});
+      navigator.clipboard.writeText(url).catch((err) => {
+        logClientWarn('post_detail_clipboard_copy', err);
+      });
     }
     showToast('Post link copied to clipboard!', 'success');
     setMenuOpen(false);
@@ -482,7 +492,8 @@ export const PostDetailView: React.FC = () => {
                 const input = document.getElementById('social-comment-reply-input') as HTMLInputElement | null;
                 if (input) {
                   input.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                  setTimeout(() => input.focus(), 180);
+                  if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+                  focusTimerRef.current = setTimeout(() => input.focus(), 180);
                 }
               }}
               className="min-h-[44px] sm:min-h-[38px] px-2.5 rounded-full flex items-center gap-1.5 hover:text-[#5420F5] dark:hover:text-[#B9A7FF] hover:bg-[#F0EBFF] dark:hover:bg-[#231A45] transition-all active:scale-90 cursor-pointer"

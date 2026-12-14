@@ -3,6 +3,7 @@ import confetti from 'canvas-confetti';
 import { BopoiLogo } from '../brand/BopoiLogo.tsx';
 import { useBopoi } from '../../context/BopoiContext.tsx';
 import { ActiveAppView } from '../../types/index.ts';
+import { logClientWarn } from '../../lib/clientNetwork.ts';
 import { Copy, ArrowLeft, Check, Plus, ChevronRight } from 'lucide-react';
 import {
   CopiedClipboardIcon,
@@ -55,8 +56,8 @@ export const OnboardingView: React.FC = () => {
         origin: { y: 0.55 },
         colors: ['#5420F5', '#FFC928', '#F52D85', '#3510B9'],
       });
-    } catch {
-      // Ignore WebGL/Canvas restriction errors in restricted browsers
+    } catch (err) {
+      logClientWarn('onboarding_confetti', err);
     }
     return () => {
       if (copyTimerRef.current) {
@@ -87,7 +88,10 @@ export const OnboardingView: React.FC = () => {
           url: linkUrl,
         });
         showToast('Shared successfully!', 'success');
-      } catch {
+      } catch (err) {
+        if (!(err instanceof Error && err.name === 'AbortError')) {
+          logClientWarn('onboarding_native_share', err);
+        }
         handleCopy();
       }
     } else {

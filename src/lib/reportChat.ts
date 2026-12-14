@@ -1,4 +1,5 @@
 import { ModerationReport, ReportChatMessage } from '../types/index.ts';
+import { logClientWarn } from './clientNetwork.ts';
 
 export const REPORT_CASE_ENVELOPE_PREFIX = '__BOPOI_CASE_V1__:';
 
@@ -70,7 +71,8 @@ export function parseReportCaseEnvelope(rawAdminNotes?: string | null): {
           ? parsed.messages.filter((m) => m && typeof m.text === 'string')
           : [],
       };
-    } catch {
+    } catch (err) {
+      logClientWarn('report_case_envelope_parse', err);
       return { adminNotes: rawAdminNotes, ticketMessages: [] };
     }
   }

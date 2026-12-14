@@ -2,7 +2,10 @@ import {
   getServerSupabase,
   hasServiceRoleKey,
 } from '../src/server/vectorEdgeListener.js';
+import { getServerEnv } from '../src/server/env.js';
+import { logServerError, logServerWarn } from '../src/server/logger.js';
 import { sanitizeSafeMediaUrl } from '../src/utils/urlSanitizer.js';
+import { anonymousSignupSchema, parseAndValidateBody } from './validation.js';
 import type { ApiRequest, ApiResponse } from './retentionHandlers.js';
 
 const RESERVED_USERNAMES = new Set([
@@ -117,11 +120,14 @@ export async function handleAnonymousSignup(req: ApiRequest, res: ApiResponse) {
   }
 
   try {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
-      string,
-      unknown
-    >;
+    getServerEnv();
+    const parsedBody = parseAndValidateBody(req, anonymousSignupSchema);
+    if (!parsedBody.ok) {
+      res.status(400).json({ ok: false, error: parsedBody.error });
+      return;
+    }
 
+    const body = parsedBody.data;
     if (typeof body.email === 'string' && body.email.trim().length > 0) {
       res.status(400).json({
         ok: false,
@@ -130,15 +136,7 @@ export async function handleAnonymousSignup(req: ApiRequest, res: ApiResponse) {
       return;
     }
 
-    const rawUsername = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
-    if (!USERNAME_REGEX.test(rawUsername)) {
-      res.status(400).json({
-        ok: false,
-        error: 'Username must be 3–30 characters using only letters, numbers, and underscores.',
-      });
-      return;
-    }
-
+    const rawUsername = body.username;
     if (RESERVED_USERNAMES.has(rawUsername)) {
       res.status(400).json({
         ok: false,
@@ -147,35 +145,17 @@ export async function handleAnonymousSignup(req: ApiRequest, res: ApiResponse) {
       return;
     }
 
-    const rawDisplayName =
-      typeof body.displayName === 'string'
-        ? body.displayName.replace(/[\u0000-\u001F\u007F]/g, '').trim()
-        : '';
-    if (!rawDisplayName || rawDisplayName.length > 30) {
-      res.status(400).json({
-        ok: false,
-        error: 'Display name must be between 1 and 30 characters.',
-      });
-      return;
-    }
-
-    const password = typeof body.password === 'string' ? body.password : '';
-    if (password.length < 8 || password.length > 128) {
-      res.status(400).json({
-        ok: false,
-        error: 'Password must be between 8 and 128 characters long.',
-      });
-      return;
-    }
+    const rawDisplayName = body.displayName;
+    const password = body.password;
 
     const cleanCampus =
       typeof body.campus === 'string' && body.campus.trim()
-        ? body.campus.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 80)
+        ? body.campus.trim().slice(0, 80)
         : 'Chrisland University';
 
     const cleanBio =
       typeof body.bio === 'string' && body.bio.trim()
-        ? body.bio.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 240)
+        ? body.bio.trim().slice(0, 240)
         : `Campus student at ${cleanCampus}`;
 
     const safeAvatar = sanitizeAvatarValue(body.avatarUrl);
@@ -221,6 +201,7 @@ export async function handleAnonymousSignup(req: ApiRequest, res: ApiResponse) {
         });
         return;
       }
+      logServerWarn('auth:signup', 'Supabase admin.createUser rejected signup', createErr);
       res.status(400).json({
         ok: false,
         error: 'Unable to create account right now. Please check your username and password.',
@@ -230,7 +211,6 @@ export async function handleAnonymousSignup(req: ApiRequest, res: ApiResponse) {
 
     const userId = created.user.id;
 
-    // Ensure profile reflects onboarding_completed=false regardless of trigger defaults
     try {
       await sb.from('profiles').upsert(
         {
@@ -254,8 +234,10 @@ export async function handleAnonymousSignup(req: ApiRequest, res: ApiResponse) {
       await sb
         .from('user_safety_settings')
         .upsert({ user_id: userId }, { onConflict: 'user_id' });
-    } catch {
-      // Non-fatal: handle_new_user trigger already provisions baseline rows
+    } catch (profileErr) {
+      logServerWarn('auth:signup', 'Non-fatal profile post-upsert fallback after createUser', profileErr, {
+        userId,
+      });
     }
 
     res.status(201).json({
@@ -263,7 +245,8 @@ export async function handleAnonymousSignup(req: ApiRequest, res: ApiResponse) {
       userId,
       authEmail: syntheticEmail,
     });
-  } catch {
+  } catch (err) {
+    logServerError('auth:signup', 'Unhandled error during email-free signup', err);
     res.status(500).json({
       ok: false,
       error: 'Unable to register account right now. Please try again.',

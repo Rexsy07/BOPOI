@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import confetti from 'canvas-confetti';
 import { BopoiLogo } from '../brand/BopoiLogo.tsx';
 import { useBopoi } from '../../context/BopoiContext.tsx';
@@ -6,10 +6,12 @@ import { Copy, ChevronRight, Share2, Eye, Inbox, MessageCircle } from 'lucide-re
 import { ShareCardsIcon, CopiedClipboardIcon } from '../brand/icons/index.ts';
 import { CampusCharacterAvatar } from '../brand/character/index.ts';
 import { VerifiedCreatorBadge } from '../ui/VerifiedCreatorBadge.tsx';
+import { logClientWarn } from '../../lib/clientNetwork.ts';
 
 export const LinkReadyView: React.FC = () => {
   const { user, setActiveView, copyUserLink, showToast } = useBopoi();
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     confetti({
@@ -18,6 +20,9 @@ export const LinkReadyView: React.FC = () => {
       origin: { y: 0.5 },
       colors: ['#5420F5', '#FFC928', '#F52D85', '#3510B9'],
     });
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
   }, []);
 
   const linkUrl = `https://bopoi.com/@${user.username}/ask`;
@@ -25,7 +30,8 @@ export const LinkReadyView: React.FC = () => {
   const handleCopy = async () => {
     await copyUserLink();
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopied(false), 2000);
   };
 
   const handleNativeShare = async () => {
@@ -37,7 +43,10 @@ export const LinkReadyView: React.FC = () => {
           url: linkUrl,
         });
         showToast('Shared successfully!', 'success');
-      } catch {
+      } catch (err) {
+        if ((err as { name?: string })?.name !== 'AbortError') {
+          logClientWarn('link_ready_native_share', err);
+        }
         handleCopy();
       }
     } else {
@@ -45,12 +54,9 @@ export const LinkReadyView: React.FC = () => {
     }
   };
 
-  const handleWhatsAppShare = () => {
-    const msg = encodeURIComponent(
-      `${user.customPrompt || 'Ask me anything anonymously on Bopoi!'}\n${linkUrl}`
-    );
-    window.open(`https://wa.me/?text=${msg}`, '_blank', 'noopener,noreferrer');
-  };
+  const whatsappShareHref = `https://wa.me/?text=${encodeURIComponent(
+    `${user.customPrompt || 'Ask me anything anonymously on Bopoi!'}\n${linkUrl}`
+  )}`;
 
   return (
     <div className="w-full min-h-[calc(100vh-4rem)] bg-[#FAF9FC] dark:bg-[#09070D] py-10 px-4 sm:px-6 flex items-center justify-center">
@@ -111,14 +117,15 @@ export const LinkReadyView: React.FC = () => {
 
         {/* Social Share Actions */}
         <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={handleWhatsAppShare}
+          <a
+            href={whatsappShareHref}
+            target="_blank"
+            rel="noopener noreferrer"
             className="min-h-[44px] py-3 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-xl active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <MessageCircle className="w-4 h-4 shrink-0" />
             <span>WhatsApp Status</span>
-          </button>
+          </a>
 
           <button
             type="button"

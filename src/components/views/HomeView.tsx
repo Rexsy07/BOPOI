@@ -127,6 +127,17 @@ export const HomeView: React.FC = () => {
   const [newIncomingCount, setNewIncomingCount] = useState(0);
   const quickTextareaRef = useRef<HTMLTextAreaElement>(null);
   const seenPostIdsRef = useRef<Set<string>>(new Set(socialPosts.map((p) => p.id)));
+  const socialPostsRef = useRef(socialPosts);
+  socialPostsRef.current = socialPosts;
+  const quickSubmittingRef = useRef(false);
+  const timersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+
+  useEffect(() => {
+    return () => {
+      timersRef.current.forEach((t) => clearTimeout(t));
+      timersRef.current = [];
+    };
+  }, []);
 
   const quickMention = useMentionAutocomplete({
     text: quickDraft,
@@ -142,21 +153,23 @@ export const HomeView: React.FC = () => {
   const handleCopyAskStrip = async () => {
     await copyUserLink();
     setAskLinkCopied(true);
-    setTimeout(() => setAskLinkCopied(false), 1800);
+    timersRef.current.push(setTimeout(() => setAskLinkCopied(false), 1800));
   };
 
   const applyDailyPrompt = (anonymous: boolean) => {
     setQuickAnonymous(anonymous);
     setQuickDraft(`${activePrompt.prompt}\n\n${activePrompt.tag} `);
     setIsComposerFocused(true);
-    setTimeout(() => {
-      const el = quickTextareaRef.current;
-      if (el) {
-        el.focus();
-        const len = el.value.length;
-        el.setSelectionRange(len, len);
-      }
-    }, 40);
+    timersRef.current.push(
+      setTimeout(() => {
+        const el = quickTextareaRef.current;
+        if (el) {
+          el.focus();
+          const len = el.value.length;
+          el.setSelectionRange(len, len);
+        }
+      }, 40)
+    );
   };
 
   const quickMentionCandidates = useMemo(
@@ -175,12 +188,12 @@ export const HomeView: React.FC = () => {
       setShowScrollTop(y > 560);
       if (y < 180) {
         setNewIncomingCount(0);
-        seenPostIdsRef.current = new Set(socialPosts.map((p) => p.id));
+        seenPostIdsRef.current = new Set(socialPostsRef.current.map((p) => p.id));
       }
     };
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => window.removeEventListener('scroll', onScroll);
-  }, [socialPosts]);
+  }, []);
 
   // Surface a subtle floating "New campus posts" pill when real-time posts arrive while scrolled down
   useEffect(() => {
@@ -408,6 +421,7 @@ export const HomeView: React.FC = () => {
 
   const handleQuickSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (quickSubmittingRef.current) return;
     if (!isLoggedIn) {
       showToast('Sign in to publish posts on campus.', 'info');
       setActiveView('profile');
@@ -416,6 +430,7 @@ export const HomeView: React.FC = () => {
     const trimmed = quickDraft.trim();
     if (!trimmed && !quickGif) return;
 
+    quickSubmittingRef.current = true;
     const extractedTags = extractHashtagsFromText(trimmed);
     createSocialPost({
       type: quickAnonymous ? 'confession' : 'post',
@@ -431,6 +446,11 @@ export const HomeView: React.FC = () => {
     setQuickAnonymous(false);
     setIsComposerFocused(false);
     quickMention.reset();
+    timersRef.current.push(
+      setTimeout(() => {
+        quickSubmittingRef.current = false;
+      }, 450)
+    );
   };
 
   const handleQuickKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {

@@ -1,6 +1,7 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import { logClientWarn } from './lib/clientNetwork.ts';
 
 const RELOAD_COOLDOWN_KEY = 'bopoi_chunk_reload_at';
 
@@ -13,8 +14,8 @@ function triggerGuardedReloadOnce(): boolean {
       window.location.reload();
       return true;
     }
-  } catch {
-    // ignore storage errors
+  } catch (err) {
+    logClientWarn('chunk_reload_session_storage', err);
   }
   return false;
 }

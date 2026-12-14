@@ -4,6 +4,7 @@ import { useBopoi } from '../../context/BopoiContext.tsx';
 import { ShareCardCanvas } from '../share/ShareCardCanvas.tsx';
 import { BopoiLogo } from '../brand/BopoiLogo.tsx';
 import { SparklePolishIcon, StoryStudioNavIcon } from '../brand/icons/index.ts';
+import { ErrorBoundary } from '../layout/ErrorBoundary.tsx';
 
 export const AnswerStudioView: React.FC = () => {
   const {
@@ -74,6 +75,14 @@ export const AnswerStudioView: React.FC = () => {
 
   const [draftStage, setDraftStage] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [publishStage, setPublishStage] = useState<'idle' | 'publishing' | 'published'>('idle');
+  const stageTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  useEffect(() => {
+    return () => {
+      stageTimersRef.current.forEach((t) => clearTimeout(t));
+      stageTimersRef.current = [];
+    };
+  }, []);
 
   const handleSaveDraft = () => {
     if (draftStage !== 'idle') return;
@@ -82,11 +91,13 @@ export const AnswerStudioView: React.FC = () => {
       return;
     }
     setDraftStage('saving');
-    setTimeout(() => {
+    const t1 = setTimeout(() => {
       saveAnswer(targetMessageId, answerText, sharePublicly, true);
       setDraftStage('saved');
-      setTimeout(() => setDraftStage('idle'), 1400);
+      const t2 = setTimeout(() => setDraftStage('idle'), 1400);
+      stageTimersRef.current.push(t2);
     }, 320);
+    stageTimersRef.current.push(t1);
   };
 
   const handleSaveAndPublish = () => {
@@ -100,7 +111,7 @@ export const AnswerStudioView: React.FC = () => {
       return;
     }
     setPublishStage('publishing');
-    setTimeout(() => {
+    const t1 = setTimeout(() => {
       saveAnswer(targetMessageId, answerText, sharePublicly, false);
       setPublishStage('published');
       showToast(
@@ -109,8 +120,10 @@ export const AnswerStudioView: React.FC = () => {
           : 'Card saved privately and hidden from your profile.',
         'success'
       );
-      setTimeout(() => setPublishStage('idle'), 1500);
+      const t2 = setTimeout(() => setPublishStage('idle'), 1500);
+      stageTimersRef.current.push(t2);
     }, 380);
+    stageTimersRef.current.push(t1);
   };
 
   return (
@@ -298,16 +311,18 @@ export const AnswerStudioView: React.FC = () => {
               </div>
 
               {/* Share Card Canvas with Live Preview & High-Res Export */}
-              <ShareCardCanvas
-                question={defaultQuestion}
-                answer={answerText}
-                authorName={user.displayName}
-                authorUsername={user.username}
-                reactions={selectedMessage?.reactions}
-                isTyping={isTyping}
-                messageId={selectedMessage?.id}
-                onShareComplete={handleSaveAndPublish}
-              />
+              <ErrorBoundary inline widgetName="Story Card Preview">
+                <ShareCardCanvas
+                  question={defaultQuestion}
+                  answer={answerText}
+                  authorName={user.displayName}
+                  authorUsername={user.username}
+                  reactions={selectedMessage?.reactions}
+                  isTyping={isTyping}
+                  messageId={selectedMessage?.id}
+                  onShareComplete={handleSaveAndPublish}
+                />
+              </ErrorBoundary>
             </div>
           </div>
         </div>

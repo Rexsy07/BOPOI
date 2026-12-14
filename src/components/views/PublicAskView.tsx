@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Send, AlertCircle, ArrowLeft, Loader2, Check, Dices } from 'lucide-react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
 import { BopoiLogo } from '../brand/BopoiLogo.tsx';
@@ -50,6 +50,15 @@ export const PublicAskView: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [sendStage, setSendStage] = useState<'idle' | 'sending' | 'confirmed'>('idle');
+  const submittingRef = useRef(false);
+  const timersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+
+  useEffect(() => {
+    return () => {
+      timersRef.current.forEach((t) => clearTimeout(t));
+      timersRef.current = [];
+    };
+  }, []);
 
   const handleIcebreaker = (prompt: string) => {
     setMessageText(prompt);
@@ -66,7 +75,7 @@ export const PublicAskView: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (sending || sendStage !== 'idle') return;
+    if (submittingRef.current || sending || sendStage !== 'idle') return;
     setErrorMsg(null);
 
     if (!recipientLinkActive) {
@@ -74,12 +83,14 @@ export const PublicAskView: React.FC = () => {
       return;
     }
 
+    submittingRef.current = true;
     setSending(true);
     setSendStage('sending');
 
-    setTimeout(() => {
+    const t1 = setTimeout(() => {
       const res = sendAnonymousMessage(recipientUsername, messageText);
       if (!res.success) {
+        submittingRef.current = false;
         setSending(false);
         setSendStage('idle');
         setErrorMsg(res.error || 'Unable to send message.');
@@ -87,13 +98,16 @@ export const PublicAskView: React.FC = () => {
       }
 
       setSendStage('confirmed');
-      setTimeout(() => {
+      const t2 = setTimeout(() => {
+        submittingRef.current = false;
         setSending(false);
         setSendStage('idle');
         setMessageText('');
         setActiveView('message-sent');
       }, 480);
+      timersRef.current.push(t2);
     }, 380);
+    timersRef.current.push(t1);
   };
 
   return (

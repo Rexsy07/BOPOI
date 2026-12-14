@@ -45,9 +45,17 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
-    const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-    const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
-    const supabase = createClient(supabaseUrl, supabaseServiceKey);
+    const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
+    const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
+    if (!supabaseUrl || !supabaseServiceKey) {
+      return new Response(JSON.stringify({ ok: false, error: 'Backend configuration missing.' }), {
+        status: 503,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    const supabase = createClient(supabaseUrl, supabaseServiceKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
 
     const { recipientUsername, text, senderToken } = await req.json();
     const cleanUsername = String(recipientUsername || '').replace(/^@/, '').trim();
@@ -158,15 +166,16 @@ Deno.serve(async (req: Request) => {
         text: cleanText,
       })
       .select('id, created_at')
-      .single();
+      .maybeSingle();
 
-    if (insertErr) throw insertErr;
+    if (insertErr || !inserted) throw insertErr || new Error('Insert returned no row');
 
     return new Response(
       JSON.stringify({ ok: true, messageId: inserted.id, createdAt: inserted.created_at }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
     );
-  } catch {
+  } catch (err) {
+    console.error('[safety-guard] Failed processing anonymous message:', err instanceof Error ? err.message : String(err));
     return new Response(
       JSON.stringify({ ok: false, error: 'Unable to send anonymous message.' }),
       { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }

@@ -61,9 +61,15 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
-    const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
-    const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
+    const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
+    const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
     const webhookSecret = Deno.env.get('BOPOI_WEBHOOK_SECRET') || '';
+    if (!supabaseUrl || !supabaseServiceKey) {
+      return new Response(JSON.stringify({ ok: false, error: 'Server configuration missing' }), {
+        status: 503,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
 
     const authHeader = req.headers.get('authorization') || '';
     const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
@@ -128,7 +134,8 @@ Deno.serve(async (req: Request) => {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       }
     );
-  } catch {
+  } catch (err) {
+    console.error('[push-notification] Dispatch failed:', err instanceof Error ? err.message : String(err));
     return new Response(
       JSON.stringify({ ok: false, error: 'Push notification dispatch failed' }),
       {
