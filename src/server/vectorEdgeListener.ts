@@ -46,6 +46,42 @@ export function hasServiceRoleKey(): boolean {
   return Boolean((process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim());
 }
 
+const SCHEMA_CAPABILITY_COOLDOWN_MS = 10 * 60_000;
+const schemaMismatchCooldownUntil = new Map<string, number>();
+
+export function isSchemaCapabilityBlocked(key: string): boolean {
+  const until = schemaMismatchCooldownUntil.get(key) || 0;
+  if (until <= Date.now()) {
+    if (until > 0) schemaMismatchCooldownUntil.delete(key);
+    return false;
+  }
+  return true;
+}
+
+export function markSchemaCapabilityBlocked(key: string): void {
+  schemaMismatchCooldownUntil.set(key, Date.now() + SCHEMA_CAPABILITY_COOLDOWN_MS);
+}
+
+export function isPgSchemaMismatchError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const anyErr = err as { code?: unknown; message?: unknown; details?: unknown };
+  const code = String(anyErr.code || '');
+  if (
+    code === '42703' ||
+    code === '42804' ||
+    code === '42883' ||
+    code === 'PGRST204' ||
+    code === 'PGRST202'
+  ) {
+    return true;
+  }
+  const msg = `${String(anyErr.message || '')} ${String(anyErr.details || '')}`.toLowerCase();
+  return (
+    msg.includes('does not exist') ||
+    msg.includes('structure of query does not match function result type')
+  );
+}
+
 export function getServerSupabase(): SupabaseClient | null {
   const env = getServerEnv();
   const url = env.SUPABASE_URL || '';
@@ -459,7 +495,8 @@ export async function processNewPostVectorEmbedding(
       const richUpdate: Record<string, unknown> = {
         post_embedding: vectorLiteral,
       };
-      if (aiSignals) {
+      const useRichColumns = Boolean(aiSignals) && !isSchemaCapabilityBlocked('social_posts_ai_columns');
+      if (useRichColumns && aiSignals) {
         richUpdate.ai_category = aiSignals.canonicalCategory;
         richUpdate.ai_tags = aiSignals.inferredTags;
         richUpdate.ai_quality_multiplier = aiSignals.qualityMultiplier;
@@ -469,7 +506,10 @@ export async function processNewPostVectorEmbedding(
       const { error } = await sb.from('social_posts').update(richUpdate).eq('id', postId);
       if (!error) {
         persistedToSupabase = true;
-      } else {
+      } else if (useRichColumns) {
+        if (isPgSchemaMismatchError(error)) {
+          markSchemaCapabilityBlocked('social_posts_ai_columns');
+        }
         const { error: vecOnlyErr } = await sb
           .from('social_posts')
           .update({ post_embedding: vectorLiteral })

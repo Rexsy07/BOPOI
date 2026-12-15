@@ -5660,16 +5660,18 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
 
         if (supabase && /^[0-9a-f-]{36}$/i.test(roomId)) {
+          const sb = supabase;
           trackSupabaseMutation(
             nextState ? 'join_room' : 'leave_room',
-            ensureRoomMembershipInSupabase(roomId, nextState, user.id)
+            (async () => {
+              const membershipRes = await ensureRoomMembershipInSupabase(roomId, nextState, user.id);
+              if (nextState) {
+                const hbRes = await sb.rpc('room_presence_heartbeat', { p_room_id: roomId });
+                if (hbRes.error) return hbRes;
+              }
+              return membershipRes;
+            })()
           );
-          if (nextState) {
-            trackSupabaseMutation(
-              'join_room_heartbeat',
-              supabase.rpc('room_presence_heartbeat', { p_room_id: roomId })
-            );
-          }
         }
       },
     });
@@ -6486,21 +6488,95 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       /^[0-9a-f-]{36}$/i.test(user.id) &&
       /^[0-9a-f-]{36}$/i.test(roomId)
     ) {
+      const sb = supabase;
+      const uid = user.id;
       trackSupabaseMutation(
         'assign_room_persona',
-        supabase
-          .from('room_assigned_personas')
-          .upsert(
+        (async () => {
+          const upsertRes = await sb.from('room_assigned_personas').upsert(
             {
               room_id: roomId,
-              user_id: user.id,
+              user_id: uid,
               alias: persona.alias,
               mask_id: persona.maskId,
               mask_emoji: persona.maskEmoji,
               is_custom: persona.isCustom,
             },
             { onConflict: 'room_id,user_id' }
-          )
+          );
+
+          if (!upsertRes.error) return upsertRes;
+
+          // Recover cleanly from unique_alias_per_room (23505) races by locking an unclaimed or suffixed alias
+          if (upsertRes.error.code === '23505') {
+            const { data: existingOwn } = await sb
+              .from('room_assigned_personas')
+              .select('room_id, user_id, alias, mask_id, mask_emoji, is_custom, assigned_at')
+              .eq('room_id', roomId)
+              .eq('user_id', uid)
+              .maybeSingle();
+
+            if (existingOwn) {
+              const synced: RoomAssignedPersona = {
+                userId: uid,
+                alias: existingOwn.alias,
+                maskId: existingOwn.mask_id,
+                maskEmoji: existingOwn.mask_emoji,
+                isCustom: Boolean(existingOwn.is_custom),
+                assignedAt: new Date(existingOwn.assigned_at).getTime() || Date.now(),
+              };
+              persistRoomPersona(roomId, synced);
+              setRooms((prev) =>
+                prev.map((r) =>
+                  r.id === roomId
+                    ? { ...r, assignedPersonas: { ...(r.assignedPersonas || {}), [uid]: synced } }
+                    : r
+                )
+              );
+              return { error: null };
+            }
+
+            const disambiguatedAlias = `${persona.alias.slice(0, 22)} #${Math.floor(10 + Math.random() * 89)}`;
+            const retryRes = await sb
+              .from('room_assigned_personas')
+              .upsert(
+                {
+                  room_id: roomId,
+                  user_id: uid,
+                  alias: disambiguatedAlias,
+                  mask_id: persona.maskId,
+                  mask_emoji: persona.maskEmoji,
+                  is_custom: true,
+                },
+                { onConflict: 'room_id,user_id' }
+              );
+            if (!retryRes.error) {
+              const fallbackPersona: RoomAssignedPersona = {
+                ...persona,
+                alias: disambiguatedAlias,
+                isCustom: true,
+              };
+              persistRoomPersona(roomId, fallbackPersona);
+              setRooms((prev) =>
+                prev.map((r) =>
+                  r.id === roomId
+                    ? {
+                        ...r,
+                        assignedPersonas: {
+                          ...(r.assignedPersonas || {}),
+                          [uid]: fallbackPersona,
+                        },
+                      }
+                    : r
+                )
+              );
+              return { error: null };
+            }
+            return retryRes;
+          }
+
+          return upsertRes;
+        })()
       );
     }
   };
@@ -6823,15 +6899,15 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     if (supabase && /^[0-9a-f-]{36}$/i.test(roomId)) {
-      if (!wasJoined) {
-        trackSupabaseMutation(
-          'enter_room_join',
-          ensureRoomMembershipInSupabase(roomId, true, user.id)
-        );
-      }
+      const sb = supabase;
       trackSupabaseMutation(
-        'enter_room_heartbeat',
-        supabase.rpc('room_presence_heartbeat', { p_room_id: roomId })
+        'enter_room_sync',
+        (async () => {
+          if (!wasJoined) {
+            await ensureRoomMembershipInSupabase(roomId, true, user.id);
+          }
+          return sb.rpc('room_presence_heartbeat', { p_room_id: roomId });
+        })()
       );
     }
 

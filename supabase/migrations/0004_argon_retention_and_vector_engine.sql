@@ -16,7 +16,10 @@ alter table public.social_posts
   add column if not exists ai_safety_risk real,
   add column if not exists impressions_count integer not null default 0,
   add column if not exists clicks_count integer not null default 0,
-  add column if not exists dwell_ms_total bigint not null default 0;
+  add column if not exists dwell_ms_total bigint not null default 0,
+  add column if not exists author_is_verified boolean not null default false,
+  add column if not exists is_pinned boolean not null default false,
+  add column if not exists is_featured boolean not null default false;
 
 -- 3. Upgrade profiles with user preference embedding vector for Two-Tower matching
 alter table public.profiles
@@ -70,8 +73,8 @@ begin
     sp.author_username,
     sp.author_avatar,
     sp.author_campus,
-    sp.author_is_verified,
-    sp.type,
+    coalesce(sp.author_is_verified, false) as author_is_verified,
+    sp.type::text as type,
     sp.category,
     sp.title,
     sp.content,
@@ -80,12 +83,12 @@ begin
     sp.comments_count,
     sp.shares_count,
     sp.created_at,
-    sp.is_featured,
-    sp.is_pinned,
-    sp.impressions_count,
-    sp.clicks_count,
+    coalesce(sp.is_featured, false) as is_featured,
+    coalesce(sp.is_pinned, false) as is_pinned,
+    coalesce(sp.impressions_count, 0) as impressions_count,
+    coalesce(sp.clicks_count, 0) as clicks_count,
     sp.ai_category,
-    sp.ai_tags,
+    coalesce(sp.ai_tags, '{}'::text[]) as ai_tags,
     sp.ai_quality_multiplier,
     case
       when sp.post_embedding is not null and p_user_embedding is not null

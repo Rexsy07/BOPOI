@@ -24,10 +24,10 @@ export const POST_COMMENT_COLUMNS =
   'id, post_id, parent_id, author_user_id, author_name, author_username, author_avatar, author_campus, is_anonymous, reply_to_author, reply_to_username, text, likes_count, created_at';
 
 export const COMMUNITY_ROOM_CORE_COLUMNS =
-  'id, name, description, category, members_count, online_count, icon_emoji, icon_bg, creator_user_id, creator_name, creator_alias, is_custom_room, is_anonymous_only, tags, created_at, updated_at';
+  'id, name, description, category, members_count, online_count, icon_emoji, icon_bg, creator_user_id, creator_name, creator_alias, is_custom_room, is_anonymous_only, tags, created_at';
 
 export const COMMUNITY_ROOM_EXTENDED_COLUMNS =
-  'id, name, description, category, members_count, online_count, icon_emoji, icon_bg, creator_user_id, creator_name, creator_alias, is_custom_room, is_anonymous_only, is_locked, is_featured, tags, created_at, updated_at';
+  'id, name, description, category, members_count, online_count, icon_emoji, icon_bg, creator_user_id, creator_name, creator_alias, is_custom_room, is_anonymous_only, is_locked, is_featured, tags, created_at';
 
 export const ROOM_MESSAGE_COLUMNS =
   'id, room_id, author_user_id, author_name, author_username, author_avatar, author_campus, author_mask_emoji, author_alias, is_anonymous, text, reply_to_id, reply_to_author_name, reply_to_text, likes_count, reactions, created_at';

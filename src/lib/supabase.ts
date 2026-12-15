@@ -131,6 +131,22 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
 
 const SENDER_TOKEN_STORAGE_KEY = 'bopoi_anon_sender_token';
 
+const EXTENDED_SCHEMA_COOLDOWN_MS = 10 * 60_000;
+const extendedColumnCooldownUntil = new Map<string, number>();
+
+function isExtendedSchemaBlocked(key: string): boolean {
+  const until = extendedColumnCooldownUntil.get(key) || 0;
+  if (until <= Date.now()) {
+    if (until > 0) extendedColumnCooldownUntil.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function blockExtendedSchemaTemporarily(key: string): void {
+  extendedColumnCooldownUntil.set(key, Date.now() + EXTENDED_SCHEMA_COOLDOWN_MS);
+}
+
 /**
  * Formats an ISO timestamp into a human-readable relative string ('Just now', '5m ago', '2h ago', '3d ago')
  */
@@ -745,8 +761,12 @@ export async function fetchSupabaseSocialPosts(
     };
 
     const { data: postsRows, error } = await runSupabaseRead('fetch_social_posts', async () => {
+      if (isExtendedSchemaBlocked('social_posts_extended')) {
+        return runPostQuery(SOCIAL_POST_CORE_COLUMNS);
+      }
       const res = await runPostQuery(SOCIAL_POST_EXTENDED_COLUMNS);
       if (res.error && isMissingColumnError(res.error)) {
+        blockExtendedSchemaTemporarily('social_posts_extended');
         return runPostQuery(SOCIAL_POST_CORE_COLUMNS);
       }
       return res;
@@ -1441,16 +1461,19 @@ export async function fetchSupabaseRooms(currentUserId?: string): Promise<Commun
         .limit(80);
 
     const { data: roomRows, error } = await runSupabaseRead<any[]>('fetch_community_rooms', async () => {
-      const fullExtended = await runFullRoomsQuery(COMMUNITY_ROOM_EXTENDED_COLUMNS);
-      if (!fullExtended.error) {
-        return { data: (fullExtended.data as any[] | null) ?? null, error: null };
+      if (!isExtendedSchemaBlocked('community_rooms_extended')) {
+        const fullExtended = await runFullRoomsQuery(COMMUNITY_ROOM_EXTENDED_COLUMNS);
+        if (!fullExtended.error) {
+          return { data: (fullExtended.data as any[] | null) ?? null, error: null };
+        }
+        if (isMissingColumnError(fullExtended.error)) {
+          blockExtendedSchemaTemporarily('community_rooms_extended');
+        }
       }
 
-      if (isMissingColumnError(fullExtended.error)) {
-        const fullCore = await runFullRoomsQuery(COMMUNITY_ROOM_CORE_COLUMNS);
-        if (!fullCore.error) {
-          return { data: (fullCore.data as any[] | null) ?? null, error: null };
-        }
+      const fullCore = await runFullRoomsQuery(COMMUNITY_ROOM_CORE_COLUMNS);
+      if (!fullCore.error) {
+        return { data: (fullCore.data as any[] | null) ?? null, error: null };
       }
 
       const coreWithMsgs = await runCoreRoomsQuery();
@@ -1921,8 +1944,12 @@ export async function fetchSupabaseProfiles(
         .limit(200);
 
     const { data: rows, error } = await runSupabaseRead('fetch_profiles', async () => {
+      if (isExtendedSchemaBlocked('profiles_extended')) {
+        return runProfilesQuery(PUBLIC_PROFILE_CORE_COLUMNS);
+      }
       const res = await runProfilesQuery(PUBLIC_PROFILE_EXTENDED_COLUMNS);
       if (res.error && isMissingColumnError(res.error)) {
+        blockExtendedSchemaTemporarily('profiles_extended');
         return runProfilesQuery(PUBLIC_PROFILE_CORE_COLUMNS);
       }
       return res;
@@ -2218,12 +2245,20 @@ export async function fetchSupabaseAdminData(
     const emptyRes = Promise.resolve({ data: [] as any[], error: null as any });
 
     const fetchReportsAdmin = async () => {
+      if (isExtendedSchemaBlocked('moderation_reports_extended')) {
+        return sb
+          .from('moderation_reports')
+          .select(MODERATION_REPORT_CORE_COLUMNS)
+          .order('created_at', { ascending: false })
+          .limit(100);
+      }
       const extRes = await sb
         .from('moderation_reports')
         .select(MODERATION_REPORT_EXTENDED_COLUMNS)
         .order('created_at', { ascending: false })
         .limit(100);
       if (extRes.error && isMissingColumnError(extRes.error)) {
+        blockExtendedSchemaTemporarily('moderation_reports_extended');
         return sb
           .from('moderation_reports')
           .select(MODERATION_REPORT_CORE_COLUMNS)
@@ -2428,8 +2463,12 @@ export async function fetchUserModerationReports(
       };
 
       const { data, error } = await runSupabaseRead('fetch_user_reports', async () => {
+        if (isExtendedSchemaBlocked('moderation_reports_extended')) {
+          return runReportsQuery(MODERATION_REPORT_CORE_COLUMNS);
+        }
         const res = await runReportsQuery(MODERATION_REPORT_EXTENDED_COLUMNS);
         if (res.error && isMissingColumnError(res.error)) {
+          blockExtendedSchemaTemporarily('moderation_reports_extended');
           return runReportsQuery(MODERATION_REPORT_CORE_COLUMNS);
         }
         return res;

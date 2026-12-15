@@ -17,6 +17,9 @@ import {
   buildSemanticHashEmbedding768,
   parsePgVector768,
   isGeminiConfigured,
+  isPgSchemaMismatchError,
+  isSchemaCapabilityBlocked,
+  markSchemaCapabilityBlocked,
   EMBEDDING_DIMENSION,
   ENRICHMENT_MODEL,
   type PostAiSignals,
@@ -625,7 +628,8 @@ export async function handleFeedCandidates(req: ApiRequest, res: ApiResponse): P
     > = {};
 
     // 2. Query Supabase pgvector Two-Tower RPC (`get_personalized_candidates`) first
-    if (sb) {
+    // Skip temporarily if the live DB returned 42804/42883/42703 so we don't spam Postgres logs.
+    if (sb && !isSchemaCapabilityBlocked('rpc_get_personalized_candidates')) {
       try {
         const vectorLiteral = `[${userEmbedding.join(',')}]`;
         const { data: rpcCandidates, error: rpcError } = await sb.rpc(
@@ -636,7 +640,16 @@ export async function handleFeedCandidates(req: ApiRequest, res: ApiResponse): P
           }
         );
 
-        if (!rpcError && Array.isArray(rpcCandidates)) {
+        if (rpcError) {
+          if (isPgSchemaMismatchError(rpcError)) {
+            markSchemaCapabilityBlocked('rpc_get_personalized_candidates');
+            logServerWarn(
+              'retention:feed-candidates',
+              'Disabling get_personalized_candidates RPC for 10m due to DB schema/type mismatch; using dot-product fallback',
+              rpcError
+            );
+          }
+        } else if (Array.isArray(rpcCandidates)) {
           for (const row of rpcCandidates) {
             if (!row?.id) continue;
             const postId = String(row.id);
@@ -674,10 +687,10 @@ export async function handleFeedCandidates(req: ApiRequest, res: ApiResponse): P
             };
           }
         }
-        } catch (rpcErr) {
-          logServerWarn('retention:feed-candidates', 'Supabase pgvector RPC fallback to dot product', rpcErr);
-        }
+      } catch (rpcErr) {
+        logServerWarn('retention:feed-candidates', 'Supabase pgvector RPC fallback to dot product', rpcErr);
       }
+    }
 
     const snapshot = Array.isArray(postsSnapshot) ? postsSnapshot.slice(0, 300) : [];
     if (sb && snapshot.length > 0) {
@@ -689,14 +702,20 @@ export async function handleFeedCandidates(req: ApiRequest, res: ApiResponse): P
       if (uuidIds.length > 0) {
         try {
           let dbRows: any[] | null = null;
-          const richRes = await sb
-            .from('social_posts')
-            .select('id, post_embedding, ai_category, ai_tags, ai_quality_multiplier, ai_safety_risk')
-            .in('id', uuidIds);
+          if (!isSchemaCapabilityBlocked('social_posts_ai_columns')) {
+            const richRes = await sb
+              .from('social_posts')
+              .select('id, post_embedding, ai_category, ai_tags, ai_quality_multiplier, ai_safety_risk')
+              .in('id', uuidIds);
 
-          if (!richRes.error && Array.isArray(richRes.data)) {
-            dbRows = richRes.data;
-          } else {
+            if (!richRes.error && Array.isArray(richRes.data)) {
+              dbRows = richRes.data;
+            } else if (richRes.error && isPgSchemaMismatchError(richRes.error)) {
+              markSchemaCapabilityBlocked('social_posts_ai_columns');
+            }
+          }
+
+          if (!dbRows) {
             const basicRes = await sb
               .from('social_posts')
               .select('id, post_embedding')
