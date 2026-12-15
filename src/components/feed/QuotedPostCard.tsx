@@ -14,6 +14,8 @@ interface QuotedPostCardProps {
   compact?: boolean;
 }
 
+const quotedImageAspectCache = new Map<string, number>();
+
 export const QuotedPostCard: React.FC<QuotedPostCardProps> = ({
   quote,
   onOpen,
@@ -25,6 +27,7 @@ export const QuotedPostCard: React.FC<QuotedPostCardProps> = ({
     allowDataVideo: true,
     allowRelativeApiMedia: true,
   });
+  const cachedAspect = safeMediaUrl ? quotedImageAspectCache.get(safeMediaUrl) : undefined;
   return (
     <div
       onClick={onOpen}
@@ -106,7 +109,21 @@ export const QuotedPostCard: React.FC<QuotedPostCardProps> = ({
             <img
               src={safeMediaUrl}
               alt={quote.content || quote.title || 'Attached media'}
-              loading="lazy"
+              loading="eager"
+              decoding="async"
+              style={cachedAspect ? { aspectRatio: String(cachedAspect) } : undefined}
+              onLoad={(e) => {
+                if (
+                  safeMediaUrl &&
+                  e.currentTarget.naturalWidth > 0 &&
+                  e.currentTarget.naturalHeight > 0
+                ) {
+                  quotedImageAspectCache.set(
+                    safeMediaUrl,
+                    Number((e.currentTarget.naturalWidth / e.currentTarget.naturalHeight).toFixed(4))
+                  );
+                }
+              }}
               className={`block w-full max-w-[260px] ${compact ? 'max-h-44' : 'max-h-56'} rounded-xl object-cover border border-black/10 dark:border-[#262036]`}
             />
           ) : (

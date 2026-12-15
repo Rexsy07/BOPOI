@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import {
   QueryClient,
   QueryClientProvider,
@@ -40,6 +40,11 @@ import {
   normalizeHashtag,
 } from '../utils/hashtags.ts';
 import { createMutationLockGuard } from '../utils/mutationLock.ts';
+import {
+  ScrollRestoreTarget,
+  consumeStagedScrollAnchor,
+  detectVisiblePostAnchor,
+} from '../lib/scrollAnchor.ts';
 import {
   THEME_STORAGE_KEY,
   resolveInitialTheme,
@@ -457,6 +462,7 @@ interface BopoiContextType {
   isStartPagePickerOpen: boolean;
   setIsStartPagePickerOpen: (open: boolean) => void;
   goBack: (fallbackView?: ActiveAppView) => void;
+  consumePendingScrollRestore: (view: ActiveAppView) => ScrollRestoreTarget | null;
   setSelectedMessage: (msg: AnonymousMessage | null) => void;
   setSelectedAnswer: (ans: MessageAnswer | null) => void;
   setInboxFilter: (filter: InboxFilter) => void;
@@ -2375,6 +2381,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       roomId?: string | null;
       post?: SocialPost | null;
       publicUser?: CreatorProfile | UserProfile | null;
+      scrollY?: number;
+      anchorPostId?: string;
+      anchorOffsetTop?: number;
     }[]
   >((() => {
     try {
@@ -2391,11 +2400,33 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return [];
   })());
 
+  const pendingScrollRestoreRef = useRef<ScrollRestoreTarget | null>(null);
+
+  const getCurrentWindowScrollY = (): number => {
+    if (typeof window === 'undefined') return 0;
+    const docTop = document.documentElement ? document.documentElement.scrollTop : 0;
+    const bodyTop = document.body ? document.body.scrollTop : 0;
+    return Math.max(0, Math.round(window.scrollY || docTop || bodyTop || 0));
+  };
+
+  const consumePendingScrollRestore = useCallback(
+    (view: ActiveAppView): ScrollRestoreTarget | null => {
+      const pending = pendingScrollRestoreRef.current;
+      if (!pending || pending.view !== view) return null;
+      pendingScrollRestoreRef.current = null;
+      return pending;
+    },
+    []
+  );
+
   const pushNavHistory = (entry: {
     view: ActiveAppView;
     roomId?: string | null;
     post?: SocialPost | null;
     publicUser?: CreatorProfile | UserProfile | null;
+    scrollY?: number;
+    anchorPostId?: string;
+    anchorOffsetTop?: number;
   }) => {
     try {
       const stack = navHistoryRef.current;
@@ -2406,6 +2437,20 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (typeof window !== 'undefined') {
           sessionStorage.setItem('bopoi_nav_history', JSON.stringify(nextStack));
         }
+      } else if (typeof entry.scrollY === 'number') {
+        const updatedStack = [
+          ...stack.slice(0, -1),
+          {
+            ...top,
+            scrollY: entry.scrollY,
+            anchorPostId: entry.anchorPostId,
+            anchorOffsetTop: entry.anchorOffsetTop,
+          },
+        ];
+        navHistoryRef.current = updatedStack;
+        if (typeof window !== 'undefined') {
+          sessionStorage.setItem('bopoi_nav_history', JSON.stringify(updatedStack));
+        }
       }
     } catch (err) {
       logClientWarn('push_nav_history', err);
@@ -2415,6 +2460,11 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const setActiveView = (view: ActiveAppView) => {
     const resolvedView: ActiveAppView =
       view === 'admin' && !isAdminUnlockedRef.current ? 'home' : view;
+    const outgoingScrollY = getCurrentWindowScrollY();
+    const stagedAnchor = consumeStagedScrollAnchor();
+    const anchor =
+      resolvedView !== activeView ? (stagedAnchor ?? detectVisiblePostAnchor()) : null;
+    pendingScrollRestoreRef.current = null;
 
     if (resolvedView !== activeView) {
       pushNavHistory({
@@ -2422,6 +2472,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         roomId: selectedRoomId,
         post: selectedPost,
         publicUser: selectedPublicUser,
+        scrollY: outgoingScrollY,
+        anchorPostId: anchor?.anchorPostId,
+        anchorOffsetTop: anchor?.anchorOffsetTop,
       });
     }
     setActiveViewState(resolvedView);
@@ -2432,6 +2485,21 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (typeof window !== 'undefined') {
         isInternalNavRef.current = true;
         safeWriteString('bopoi_active_view', resolvedView);
+        if (resolvedView !== activeView) {
+          const currentState =
+            window.history.state && typeof window.history.state === 'object'
+              ? window.history.state
+              : { view: activeView, roomId: selectedRoomId, postId: selectedPost?.id };
+          window.history.replaceState(
+            {
+              ...currentState,
+              scrollY: outgoingScrollY,
+              anchorPostId: anchor?.anchorPostId,
+              anchorOffsetTop: anchor?.anchorOffsetTop,
+            },
+            ''
+          );
+        }
         const cleanHash =
           resolvedView === 'room-detail' && selectedRoomId
             ? `#room-${selectedRoomId}`
@@ -2439,11 +2507,13 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? `#post-${selectedPost.id}`
             : `#${resolvedView}`;
         window.history.pushState(
-          { view: resolvedView, roomId: selectedRoomId, postId: selectedPost?.id },
+          { view: resolvedView, roomId: selectedRoomId, postId: selectedPost?.id, scrollY: 0 },
           '',
           `${window.location.pathname}${cleanHash}`
         );
-        window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+        if (resolvedView === activeView) {
+          window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+        }
         setTimeout(() => {
           isInternalNavRef.current = false;
         }, 60);
@@ -2467,6 +2537,16 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (typeof window !== 'undefined') {
             sessionStorage.setItem('bopoi_nav_history', JSON.stringify(stack));
           }
+          const targetScrollY =
+            typeof popped.scrollY === 'number' && Number.isFinite(popped.scrollY)
+              ? Math.max(0, popped.scrollY)
+              : 0;
+          pendingScrollRestoreRef.current = {
+            view: popped.view,
+            scrollY: targetScrollY,
+            anchorPostId: popped.anchorPostId,
+            anchorOffsetTop: popped.anchorOffsetTop,
+          };
           if (popped.roomId) setSelectedRoomId(popped.roomId);
           if (popped.post) setSelectedPost(popped.post);
           if (popped.publicUser) setSelectedPublicUser(popped.publicUser);
@@ -2479,11 +2559,16 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 ? `#room-${popped.roomId}`
                 : `#${popped.view}`;
             window.history.replaceState(
-              { view: popped.view, roomId: popped.roomId },
+              {
+                view: popped.view,
+                roomId: popped.roomId,
+                scrollY: targetScrollY,
+                anchorPostId: popped.anchorPostId,
+                anchorOffsetTop: popped.anchorOffsetTop,
+              },
               '',
               `${window.location.pathname}${cleanHash}`
             );
-            window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
             setTimeout(() => {
               isInternalNavRef.current = false;
             }, 60);
@@ -2501,6 +2586,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Listen to browser hash/popstate changes
   useEffect(() => {
     let isFirstLoad = true;
+    if (typeof window !== 'undefined' && 'scrollRestoration' in window.history) {
+      window.history.scrollRestoration = 'manual';
+    }
 
     const handleUrlNavigation = (event?: PopStateEvent | HashChangeEvent) => {
       if (isInternalNavRef.current) return;
@@ -2508,13 +2596,41 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (event && event.type === 'popstate') {
           const popEvent = event as PopStateEvent;
           if (popEvent.state && popEvent.state.view) {
+            const restoredView = popEvent.state.view as ActiveAppView;
+            const restoredScrollY =
+              typeof popEvent.state.scrollY === 'number' && Number.isFinite(popEvent.state.scrollY)
+                ? Math.max(0, popEvent.state.scrollY)
+                : 0;
+            pendingScrollRestoreRef.current = {
+              view: restoredView,
+              scrollY: restoredScrollY,
+              anchorPostId:
+                typeof popEvent.state.anchorPostId === 'string'
+                  ? popEvent.state.anchorPostId
+                  : undefined,
+              anchorOffsetTop:
+                typeof popEvent.state.anchorOffsetTop === 'number' &&
+                Number.isFinite(popEvent.state.anchorOffsetTop)
+                  ? popEvent.state.anchorOffsetTop
+                  : undefined,
+            };
+            const top = navHistoryRef.current[navHistoryRef.current.length - 1];
+            if (
+              top &&
+              top.view === restoredView &&
+              (popEvent.state.roomId ?? top.roomId) === top.roomId
+            ) {
+              const trimmed = navHistoryRef.current.slice(0, -1);
+              navHistoryRef.current = trimmed;
+              sessionStorage.setItem('bopoi_nav_history', JSON.stringify(trimmed));
+            }
             if (popEvent.state.roomId) setSelectedRoomId(popEvent.state.roomId);
             if (popEvent.state.postId) {
               const target = socialPostsRef.current.find((p) => p.id === popEvent.state.postId);
               if (target) setSelectedPost(target);
             }
-            setActiveViewState(popEvent.state.view as ActiveAppView);
-            safeWriteString('bopoi_active_view', popEvent.state.view);
+            setActiveViewState(restoredView);
+            safeWriteString('bopoi_active_view', restoredView);
             return;
           }
         }
@@ -8861,6 +8977,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isStartPagePickerOpen,
         setIsStartPagePickerOpen,
         goBack,
+        consumePendingScrollRestore,
         setSelectedMessage,
         setSelectedAnswer,
         setInboxFilter,

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
 import { computePostTrendingVelocityScore } from '../../lib/supabase.ts';
 import { ChevronLeft, Plus } from 'lucide-react';
@@ -6,11 +6,26 @@ import { CreateDiscussionIcon } from '../brand/icons/index.ts';
 import { FeedPostRow } from '../feed/FeedPostRow.tsx';
 import { useStablePostOrder } from '../../hooks/useStablePostOrder.ts';
 
+const discussionsSessionCache = new Map<
+  string,
+  { activeCategory: string; sortOrder: 'latest' | 'top' }
+>();
+
 export const DiscussionsView: React.FC = () => {
   const { socialPosts, accounts, goBack, openCreateWithHashtag, user } = useBopoi();
+  const discussionsCacheScope = user.id || user.username || 'guest';
+  const savedDiscussionsSession = discussionsSessionCache.get(discussionsCacheScope);
 
-  const [activeCategory, setActiveCategory] = useState<string>('All');
-  const [sortOrder, setSortOrder] = useState<'latest' | 'top'>('latest');
+  const [activeCategory, setActiveCategory] = useState<string>(
+    () => savedDiscussionsSession?.activeCategory ?? 'All'
+  );
+  const [sortOrder, setSortOrder] = useState<'latest' | 'top'>(
+    () => savedDiscussionsSession?.sortOrder ?? 'latest'
+  );
+
+  useEffect(() => {
+    discussionsSessionCache.set(discussionsCacheScope, { activeCategory, sortOrder });
+  }, [discussionsCacheScope, activeCategory, sortOrder]);
 
   const verifiedUsernameSet = useMemo(() => {
     const set = new Set<string>();
@@ -43,7 +58,11 @@ export const DiscussionsView: React.FC = () => {
       }
       return sorted.sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0));
     },
-    { currentUserId: user.id, currentUsername: user.username }
+    {
+      currentUserId: user.id,
+      currentUsername: user.username,
+      cacheScope: `discussions:${discussionsCacheScope}`,
+    }
   );
 
   return (

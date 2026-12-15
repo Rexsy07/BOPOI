@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
 import { computePostTrendingVelocityScore } from '../../lib/supabase.ts';
 import { ChevronLeft, Plus } from 'lucide-react';
@@ -6,11 +6,26 @@ import { CreatePollIcon } from '../brand/icons/index.ts';
 import { FeedPostRow } from '../feed/FeedPostRow.tsx';
 import { useStablePostOrder } from '../../hooks/useStablePostOrder.ts';
 
+const pollsSessionCache = new Map<
+  string,
+  { activeCategory: string; sortOrder: 'latest' | 'top' }
+>();
+
 export const PollsView: React.FC = () => {
   const { socialPosts, accounts, goBack, openCreateWithHashtag, user } = useBopoi();
+  const pollsCacheScope = user.id || user.username || 'guest';
+  const savedPollsSession = pollsSessionCache.get(pollsCacheScope);
 
-  const [activeCategory, setActiveCategory] = useState<string>('All');
-  const [sortOrder, setSortOrder] = useState<'latest' | 'top'>('latest');
+  const [activeCategory, setActiveCategory] = useState<string>(
+    () => savedPollsSession?.activeCategory ?? 'All'
+  );
+  const [sortOrder, setSortOrder] = useState<'latest' | 'top'>(
+    () => savedPollsSession?.sortOrder ?? 'latest'
+  );
+
+  useEffect(() => {
+    pollsSessionCache.set(pollsCacheScope, { activeCategory, sortOrder });
+  }, [pollsCacheScope, activeCategory, sortOrder]);
 
   const verifiedUsernameSet = useMemo(() => {
     const set = new Set<string>();
@@ -43,7 +58,11 @@ export const PollsView: React.FC = () => {
       }
       return sorted.sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0));
     },
-    { currentUserId: user.id, currentUsername: user.username }
+    {
+      currentUserId: user.id,
+      currentUsername: user.username,
+      cacheScope: `polls:${pollsCacheScope}`,
+    }
   );
 
   return (

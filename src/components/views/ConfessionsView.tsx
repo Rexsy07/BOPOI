@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useBopoi } from '../../context/BopoiContext.tsx';
 import { computePostTrendingVelocityScore } from '../../lib/supabase.ts';
 import { ChevronLeft, Plus } from 'lucide-react';
@@ -6,11 +6,26 @@ import { CreateConfessionIcon } from '../brand/icons/index.ts';
 import { FeedPostRow } from '../feed/FeedPostRow.tsx';
 import { useStablePostOrder } from '../../hooks/useStablePostOrder.ts';
 
+const confessionsSessionCache = new Map<
+  string,
+  { activeCategory: string; sortOrder: 'latest' | 'top' }
+>();
+
 export const ConfessionsView: React.FC = () => {
   const { socialPosts, accounts, goBack, openCreateWithHashtag, user } = useBopoi();
+  const confessionsCacheScope = user.id || user.username || 'guest';
+  const savedConfessionsSession = confessionsSessionCache.get(confessionsCacheScope);
 
-  const [activeCategory, setActiveCategory] = useState<string>('All');
-  const [sortOrder, setSortOrder] = useState<'latest' | 'top'>('latest');
+  const [activeCategory, setActiveCategory] = useState<string>(
+    () => savedConfessionsSession?.activeCategory ?? 'All'
+  );
+  const [sortOrder, setSortOrder] = useState<'latest' | 'top'>(
+    () => savedConfessionsSession?.sortOrder ?? 'latest'
+  );
+
+  useEffect(() => {
+    confessionsSessionCache.set(confessionsCacheScope, { activeCategory, sortOrder });
+  }, [confessionsCacheScope, activeCategory, sortOrder]);
 
   const verifiedUsernameSet = useMemo(() => {
     const set = new Set<string>();
@@ -43,7 +58,11 @@ export const ConfessionsView: React.FC = () => {
       }
       return sorted.sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0));
     },
-    { currentUserId: user.id, currentUsername: user.username }
+    {
+      currentUserId: user.id,
+      currentUsername: user.username,
+      cacheScope: `confessions:${confessionsCacheScope}`,
+    }
   );
 
   return (

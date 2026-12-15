@@ -11,6 +11,17 @@ export interface ReconcileStableOrderOptions {
   currentUserId?: string;
   currentUsername?: string;
   now?: number;
+  cacheScope?: string;
+}
+
+const stableOrderCache = new Map<string, StableOrderSnapshot>();
+
+export function clearStablePostOrderCache(cacheScope?: string): void {
+  if (cacheScope) {
+    stableOrderCache.delete(cacheScope);
+  } else {
+    stableOrderCache.clear();
+  }
 }
 
 function isOwnRecentPost(
@@ -139,6 +150,31 @@ export function reconcileStablePostOrder(
   };
 }
 
+export function reconcileCachedPostOrder(
+  cacheScope: string | undefined,
+  fallbackSnapshot: StableOrderSnapshot | null,
+  resetKey: string,
+  candidatePosts: SocialPost[],
+  sortFn: (posts: SocialPost[]) => SocialPost[],
+  options: ReconcileStableOrderOptions = {}
+): { posts: SocialPost[]; snapshot: StableOrderSnapshot } {
+  const prevSnapshot = cacheScope
+    ? (stableOrderCache.get(cacheScope) ?? fallbackSnapshot)
+    : fallbackSnapshot;
+
+  const result = reconcileStablePostOrder(
+    prevSnapshot,
+    resetKey,
+    candidatePosts,
+    sortFn,
+    options
+  );
+  if (cacheScope) {
+    stableOrderCache.set(cacheScope, result.snapshot);
+  }
+  return result;
+}
+
 /**
  * Locks post ranking order for the active view/tab/filter so in-feed engagement
  * (liking, bookmarking, voting, commenting) updates counts in place without
@@ -154,10 +190,11 @@ export function useStablePostOrder(
   const sortFnRef = useRef(sortFn);
   sortFnRef.current = sortFn;
 
-  const { currentUserId, currentUsername } = options;
+  const { currentUserId, currentUsername, cacheScope } = options;
 
   return useMemo(() => {
-    const { posts, snapshot } = reconcileStablePostOrder(
+    const { posts, snapshot } = reconcileCachedPostOrder(
+      cacheScope,
       snapshotRef.current,
       resetKey,
       candidatePosts,
@@ -166,5 +203,5 @@ export function useStablePostOrder(
     );
     snapshotRef.current = snapshot;
     return posts;
-  }, [candidatePosts, resetKey, currentUserId, currentUsername]);
+  }, [candidatePosts, resetKey, currentUserId, currentUsername, cacheScope]);
 }

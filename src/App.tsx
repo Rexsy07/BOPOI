@@ -24,6 +24,7 @@ import { ErrorBoundary } from './components/layout/ErrorBoundary.tsx';
 import { useMobileKeyboard } from './hooks/useMobileKeyboard.ts';
 import { useNetworkStatus } from './hooks/useNetworkStatus.ts';
 import { logClientWarn } from './lib/clientNetwork.ts';
+import { computeAnchoredScrollTop } from './lib/scrollAnchor.ts';
 import { WifiOff, Wifi } from 'lucide-react';
 
 import { OnboardingView } from './components/views/OnboardingView.tsx';
@@ -191,6 +192,7 @@ const AppContent: React.FC = () => {
     activeView,
     setActiveView,
     goBack,
+    consumePendingScrollRestore,
     toasts,
     isAuthenticated,
     user,
@@ -208,14 +210,99 @@ const AppContent: React.FC = () => {
   const { isOnline, justReconnected } = useNetworkStatus();
   const activeAnnouncement = campusAnnouncements.find((a) => a.isActive);
 
-  // Ensure all pages cleanly start from the top when navigated to
-  React.useEffect(() => {
-    window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
-    document.documentElement.scrollTop = 0;
-    document.body.scrollTop = 0;
-    const mainEl = document.querySelector('main');
-    if (mainEl) mainEl.scrollTop = 0;
-  }, [activeView]);
+  // Restore exact scroll position (anchored to the tapped post) on Back, or reset to top on forward navigation
+  React.useLayoutEffect(() => {
+    const restore = consumePendingScrollRestore(activeView);
+    if (!restore) {
+      window.scrollTo({ top: 0, left: 0, behavior: 'instant' as ScrollBehavior });
+      document.documentElement.scrollTop = 0;
+      document.body.scrollTop = 0;
+      const mainEl = document.querySelector('main');
+      if (mainEl) mainEl.scrollTop = 0;
+      return;
+    }
+
+    let cancelled = false;
+    let userInteracted = false;
+    const prevOverflowAnchor = document.documentElement.style.overflowAnchor;
+    document.documentElement.style.overflowAnchor = 'none';
+
+    const cancelOnUserInput = () => {
+      userInteracted = true;
+    };
+    const cancelOnKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'PageDown' ||
+        e.key === 'PageUp' ||
+        e.key === 'Home' ||
+        e.key === 'End' ||
+        e.key === ' '
+      ) {
+        userInteracted = true;
+      }
+    };
+
+    window.addEventListener('wheel', cancelOnUserInput, { passive: true, once: true });
+    window.addEventListener('touchstart', cancelOnUserInput, { passive: true, once: true });
+    window.addEventListener('touchmove', cancelOnUserInput, { passive: true, once: true });
+    window.addEventListener('keydown', cancelOnKeyDown, { passive: true });
+
+    const alignToRestoredPosition = () => {
+      if (cancelled || userInteracted) return;
+      const { targetScrollY } = computeAnchoredScrollTop(
+        restore.scrollY,
+        restore.anchorPostId,
+        restore.anchorOffsetTop
+      );
+      if (Math.abs(window.scrollY - targetScrollY) >= 1) {
+        window.scrollTo({ top: targetScrollY, left: 0, behavior: 'instant' as ScrollBehavior });
+      }
+    };
+
+    // Initial jump to saved scrollY, then immediate exact post-anchor correction before first paint
+    window.scrollTo({ top: restore.scrollY, left: 0, behavior: 'instant' as ScrollBehavior });
+    alignToRestoredPosition();
+
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    let rafId = 0;
+    const tick = () => {
+      if (cancelled || userInteracted) return;
+      alignToRestoredPosition();
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (now - startedAt < 750) {
+        rafId = window.requestAnimationFrame(tick);
+      } else {
+        document.documentElement.style.overflowAnchor = prevOverflowAnchor;
+      }
+    };
+    rafId = window.requestAnimationFrame(tick);
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (now - startedAt < 800) {
+          alignToRestoredPosition();
+        }
+      });
+      const mainEl = document.querySelector('main');
+      if (mainEl) resizeObserver.observe(mainEl);
+      resizeObserver.observe(document.body);
+    }
+
+    return () => {
+      cancelled = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
+      document.documentElement.style.overflowAnchor = prevOverflowAnchor;
+      window.removeEventListener('wheel', cancelOnUserInput);
+      window.removeEventListener('touchstart', cancelOnUserInput);
+      window.removeEventListener('touchmove', cancelOnUserInput);
+      window.removeEventListener('keydown', cancelOnKeyDown);
+    };
+  }, [activeView, consumePendingScrollRestore]);
 
   // Desktop Escape shortcut to step back from detail views when no modal or input is focused
   React.useEffect(() => {

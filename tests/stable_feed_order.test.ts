@@ -1,5 +1,10 @@
 import { expect, test, describe } from 'bun:test';
-import { reconcileStablePostOrder } from '../src/hooks/useStablePostOrder.ts';
+import {
+  reconcileStablePostOrder,
+  reconcileCachedPostOrder,
+  clearStablePostOrderCache,
+} from '../src/hooks/useStablePostOrder.ts';
+import { computeAdjustedScrollTop } from '../src/lib/scrollAnchor.ts';
 import { SocialPost } from '../src/types/index.ts';
 
 function makePost(id: string, likes: number, createdTimestamp: number, overrides: Partial<SocialPost> = {}): SocialPost {
@@ -118,5 +123,55 @@ describe('reconcileStablePostOrder', () => {
       '11111111-2222-3333-4444-555555555555',
       'other',
     ]);
+  });
+
+  test('preserves locked feed order across unmount/remount via cacheScope', () => {
+    const scope = 'test-home-unmount-remount';
+    clearStablePostOrderCache(scope);
+
+    const p1 = makePost('p1', 10, 1000);
+    const p2 = makePost('p2', 5, 900);
+    const p3 = makePost('p3', 2, 800);
+
+    // Initial mount of HomeView
+    const initial = reconcileCachedPostOrder(
+      scope,
+      null,
+      'for-you|All|all|0',
+      [p1, p2, p3],
+      sortByLikes
+    );
+    expect(initial.posts.map((p) => p.id)).toEqual(['p1', 'p2', 'p3']);
+
+    // User opens Post p3, likes & comments in PostDetailView, then goes back to HomeView.
+    // HomeView remounts with fallbackSnapshot = null, but same cacheScope & resetKey.
+    const p3Engaged = { ...p3, likes: 99, hasLiked: true, commentsCount: 12 };
+    const remounted = reconcileCachedPostOrder(
+      scope,
+      null,
+      'for-you|All|all|0',
+      [p1, p2, p3Engaged],
+      sortByLikes
+    );
+
+    expect(remounted.posts.map((p) => p.id)).toEqual(['p1', 'p2', 'p3']);
+    expect(remounted.posts[2].likes).toBe(99);
+    expect(remounted.posts[2].hasLiked).toBe(true);
+
+    clearStablePostOrderCache(scope);
+  });
+});
+
+describe('computeAdjustedScrollTop', () => {
+  test('compensates when content above the tapped post expands or shrinks on remount', () => {
+    // Tapped post was originally 180px from top at scrollY = 1400
+    // After remount, GIFs above expanded by +135px, pushing the post to rect.top = 315 at scrollY = 1400
+    expect(computeAdjustedScrollTop(1400, 315, 180)).toBe(1535);
+
+    // After remount, content above was 90px shorter, pulling the post up to rect.top = 90 at scrollY = 1400
+    expect(computeAdjustedScrollTop(1400, 90, 180)).toBe(1310);
+
+    // Clamps cleanly at 0 if shifted near top of document
+    expect(computeAdjustedScrollTop(50, 10, 120)).toBe(0);
   });
 });

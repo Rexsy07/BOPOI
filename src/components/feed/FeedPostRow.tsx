@@ -36,6 +36,7 @@ import {
   useMentionAutocomplete,
 } from '../../hooks/useMentionAutocomplete.ts';
 import { logClientWarn } from '../../lib/clientNetwork.ts';
+import { stageOutgoingScrollAnchor } from '../../lib/scrollAnchor.ts';
 
 interface FeedPostRowProps {
   post: SocialPost;
@@ -221,6 +222,7 @@ export const FeedPostRow: React.FC<FeedPostRowProps> = ({
   };
 
   const handleOpen = () => {
+    stageOutgoingScrollAnchor(post.id, rowRef.current);
     if (onClick) {
       onClick(post);
       return;
@@ -323,6 +325,7 @@ export const FeedPostRow: React.FC<FeedPostRowProps> = ({
   return (
     <article
       ref={rowRef}
+      data-post-id={post.id}
       onClick={handleOpen}
       onDoubleClick={triggerDoubleTapLike}
       onPointerUp={handleTouchDoubleTap}
@@ -684,6 +687,7 @@ export const FeedPostRow: React.FC<FeedPostRowProps> = ({
                     commentsCount: 0,
                     sharesCount: 0,
                   };
+                  stageOutgoingScrollAnchor(post.id, rowRef.current);
                   setSelectedPost(fallbackPost);
                   setActiveView(fallbackPost.type === 'poll' ? 'poll-detail' : 'post-detail');
                 }}

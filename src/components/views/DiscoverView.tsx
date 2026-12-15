@@ -56,6 +56,18 @@ import { useStablePostOrder } from '../../hooks/useStablePostOrder.ts';
 type SearchResultTab = 'all' | 'people' | 'posts' | 'polls' | 'rooms';
 type ExploreSectionTab = 'explore' | 'trending' | 'polls' | 'rooms' | 'people';
 
+interface DiscoverViewSessionState {
+  exploreTab: ExploreSectionTab;
+  selectedTopic: string | null;
+  activeResultTab: SearchResultTab;
+  sortBy: 'trending' | 'latest';
+  campusFilter: 'all' | 'my-campus';
+  popularExpanded: boolean;
+  peopleExpanded: boolean;
+}
+
+const discoverViewSessionCache = new Map<string, DiscoverViewSessionState>();
+
 export const DiscoverView: React.FC = () => {
   const {
     socialPosts,
@@ -83,16 +95,54 @@ export const DiscoverView: React.FC = () => {
     user,
   } = useBopoi();
 
-  const [exploreTab, setExploreTab] = useState<ExploreSectionTab>('explore');
-  const [selectedTopic, setSelectedTopic] = useState<string | null>(null);
-  const [activeResultTab, setActiveResultTab] = useState<SearchResultTab>('all');
+  const discoverCacheScope = user.id || user.username || 'guest';
+  const savedDiscoverSession = discoverViewSessionCache.get(discoverCacheScope);
+
+  const [exploreTab, setExploreTab] = useState<ExploreSectionTab>(
+    () => savedDiscoverSession?.exploreTab ?? 'explore'
+  );
+  const [selectedTopic, setSelectedTopic] = useState<string | null>(
+    () => savedDiscoverSession?.selectedTopic ?? null
+  );
+  const [activeResultTab, setActiveResultTab] = useState<SearchResultTab>(
+    () => savedDiscoverSession?.activeResultTab ?? 'all'
+  );
   const [showFilters, setShowFilters] = useState(false);
-  const [sortBy, setSortBy] = useState<'trending' | 'latest'>('trending');
-  const [campusFilter, setCampusFilter] = useState<'all' | 'my-campus'>('all');
-  const [popularExpanded, setPopularExpanded] = useState(false);
-  const [peopleExpanded, setPeopleExpanded] = useState(false);
+  const [sortBy, setSortBy] = useState<'trending' | 'latest'>(
+    () => savedDiscoverSession?.sortBy ?? 'trending'
+  );
+  const [campusFilter, setCampusFilter] = useState<'all' | 'my-campus'>(
+    () => savedDiscoverSession?.campusFilter ?? 'all'
+  );
+  const [popularExpanded, setPopularExpanded] = useState(
+    () => savedDiscoverSession?.popularExpanded ?? false
+  );
+  const [peopleExpanded, setPeopleExpanded] = useState(
+    () => savedDiscoverSession?.peopleExpanded ?? false
+  );
   const searchSectionRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    discoverViewSessionCache.set(discoverCacheScope, {
+      exploreTab,
+      selectedTopic,
+      activeResultTab,
+      sortBy,
+      campusFilter,
+      popularExpanded,
+      peopleExpanded,
+    });
+  }, [
+    discoverCacheScope,
+    exploreTab,
+    selectedTopic,
+    activeResultTab,
+    sortBy,
+    campusFilter,
+    popularExpanded,
+    peopleExpanded,
+  ]);
 
   const searchQuery = globalSearchQuery;
   const setSearchQuery = setGlobalSearchQuery;
@@ -217,7 +267,11 @@ export const DiscoverView: React.FC = () => {
         userCampus: user.campus || 'Chrisland University',
         sortBy,
       }),
-    { currentUserId: user.id, currentUsername: user.username }
+    {
+      currentUserId: user.id,
+      currentUsername: user.username,
+      cacheScope: `discover-search:${discoverCacheScope}`,
+    }
   );
 
   const filteredPolls = useMemo(
@@ -265,7 +319,11 @@ export const DiscoverView: React.FC = () => {
         return (b.createdTimestamp || 0) - (a.createdTimestamp || 0);
       });
     },
-    { currentUserId: user.id, currentUsername: user.username }
+    {
+      currentUserId: user.id,
+      currentUsername: user.username,
+      cacheScope: `discover-explore:${discoverCacheScope}`,
+    }
   );
 
   const explorePolls = useMemo(

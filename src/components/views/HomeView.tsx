@@ -77,6 +77,15 @@ const CAMPUS_DAILY_PROMPTS = [
   },
 ];
 
+interface HomeViewSessionState {
+  feedCategory: string;
+  campusScope: 'all' | 'my-campus';
+  visiblePostsLimit: number;
+  refreshNonce: number;
+}
+
+const homeViewSessionCache = new Map<string, HomeViewSessionState>();
+
 export const HomeView: React.FC = () => {
   const {
     user,
@@ -107,10 +116,18 @@ export const HomeView: React.FC = () => {
 
   const { characterMood } = useCharacterMood();
   const isLoggedIn = Boolean(isAuthenticated && user.username && user.username !== 'student');
+  const homeCacheScope = user.id || user.username || 'guest';
+  const savedHomeSession = homeViewSessionCache.get(homeCacheScope);
 
-  const [feedCategory, setFeedCategory] = useState<string>('All');
-  const [campusScope, setCampusScope] = useState<'all' | 'my-campus'>('all');
-  const [visiblePostsLimit, setVisiblePostsLimit] = useState<number>(20);
+  const [feedCategory, setFeedCategory] = useState<string>(
+    () => savedHomeSession?.feedCategory ?? 'All'
+  );
+  const [campusScope, setCampusScope] = useState<'all' | 'my-campus'>(
+    () => savedHomeSession?.campusScope ?? 'all'
+  );
+  const [visiblePostsLimit, setVisiblePostsLimit] = useState<number>(
+    () => savedHomeSession?.visiblePostsLimit ?? 20
+  );
   const [twoTowerSignals, setTwoTowerSignals] = useState<Record<string, TwoTowerPostSignal>>({});
   const [askLinkCopied, setAskLinkCopied] = useState(false);
   const [promptIndex, setPromptIndex] = useState<number>(() => {
@@ -124,9 +141,22 @@ export const HomeView: React.FC = () => {
   const [quickGif, setQuickGif] = useState<{ mediaUrl: string; title: string } | null>(null);
   const [showQuickGifPicker, setShowQuickGifPicker] = useState(false);
   const [isComposerFocused, setIsComposerFocused] = useState(false);
-  const [showScrollTop, setShowScrollTop] = useState(false);
+  const [showScrollTop, setShowScrollTop] = useState(
+    () => typeof window !== 'undefined' && window.scrollY > 560
+  );
   const [newIncomingCount, setNewIncomingCount] = useState(0);
-  const [refreshNonce, setRefreshNonce] = useState(0);
+  const [refreshNonce, setRefreshNonce] = useState(
+    () => savedHomeSession?.refreshNonce ?? 0
+  );
+
+  useEffect(() => {
+    homeViewSessionCache.set(homeCacheScope, {
+      feedCategory,
+      campusScope,
+      visiblePostsLimit,
+      refreshNonce,
+    });
+  }, [homeCacheScope, feedCategory, campusScope, visiblePostsLimit, refreshNonce]);
   const quickTextareaRef = useRef<HTMLTextAreaElement>(null);
   const seenPostIdsRef = useRef<Set<string>>(new Set(socialPosts.map((p) => p.id)));
   const socialPostsRef = useRef(socialPosts);
@@ -185,7 +215,7 @@ export const HomeView: React.FC = () => {
   );
 
   useEffect(() => {
-    const onScroll = () => {
+    const syncScrollState = () => {
       const y = window.scrollY;
       setShowScrollTop(y > 560);
       if (y < 180) {
@@ -193,8 +223,9 @@ export const HomeView: React.FC = () => {
         seenPostIdsRef.current = new Set(socialPostsRef.current.map((p) => p.id));
       }
     };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    setShowScrollTop(window.scrollY > 560);
+    window.addEventListener('scroll', syncScrollState, { passive: true });
+    return () => window.removeEventListener('scroll', syncScrollState);
   }, []);
 
   // Surface a subtle floating "New campus posts" pill when real-time posts arrive while scrolled down
@@ -428,7 +459,11 @@ export const HomeView: React.FC = () => {
           return rankSocialPostsWithBandit(list, userBanditContext);
       }
     },
-    { currentUserId: user.id, currentUsername: user.username }
+    {
+      currentUserId: user.id,
+      currentUsername: user.username,
+      cacheScope: `home:${homeCacheScope}`,
+    }
   );
 
   const handleQuickSubmit = (e: React.FormEvent) => {
