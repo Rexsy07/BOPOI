@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { BopoiLogo } from '../brand/BopoiLogo.tsx';
 import { useBopoi } from '../../context/BopoiContext.tsx';
 import {
@@ -83,13 +84,13 @@ export const SiteHeader: React.FC = () => {
 
   return (
     <header
-      className={`sticky top-0 z-40 w-full bg-white/95 dark:bg-[#0E0C14]/95 backdrop-blur-md border-b border-[#EAE6F0] dark:border-[#262036] select-none ${
+      className={`sticky top-0 z-40 w-full sticky-bar-stable bg-white/95 dark:bg-[#0E0C14]/95 backdrop-blur-md border-b border-[#EAE6F0] dark:border-[#262036] select-none ${
         isStandalone ? '' : 'lg:hidden'
       }`}
     >
       <div
         className={`mx-auto px-4 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 ${
-          isLanding ? 'max-w-6xl h-16' : 'max-w-[640px] h-[52px]'
+          isLanding ? 'max-w-6xl h-16' : 'max-w-[640px] h-[51px]'
         }`}
       >
         {/* Zone 1: Brand Wordmark */}
@@ -238,10 +239,14 @@ export const SiteHeader: React.FC = () => {
 
               {userDropdownOpen && (
                 <>
-                  <div
-                    className="fixed inset-0 z-40"
-                    onClick={() => setUserDropdownOpen(false)}
-                  />
+                  {typeof document !== 'undefined' &&
+                    createPortal(
+                      <div
+                        className="fixed inset-0 z-30"
+                        onClick={() => setUserDropdownOpen(false)}
+                      />,
+                      document.body
+                    )}
                   <div className="absolute right-0 mt-2 w-72 bg-white dark:bg-[#171322] rounded-2xl shadow-xl border border-[#EAE6F0] dark:border-[#262036] p-3 text-xs select-none z-50 animate-in fade-in slide-in-from-top-2">
                     <div className="flex items-center gap-2.5 pb-3 border-b border-[#EAE6F0] dark:border-[#262036]">
                       <CampusCharacterAvatar
@@ -430,8 +435,8 @@ export const SiteHeader: React.FC = () => {
         </div>
       </div>
 
-      {/* Announcement Broadcast Banner on mobile/standalone */}
-      {activeAnnouncement && activeView !== 'admin' && (
+      {/* Announcement Broadcast Banner on standalone views (app views render it in <main> so sticky header stays exact 52px) */}
+      {isStandalone && activeAnnouncement && (
         <div
           onClick={() => setActiveView(activeAnnouncement.actionView || 'home')}
           className={`w-full px-4 py-1.5 text-xs border-t cursor-pointer transition-colors ${

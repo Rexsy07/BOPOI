@@ -147,6 +147,15 @@
   scrollbar-width: none;  /* Firefox */
 }
 
+/* Promote sticky header/tab bars to their own GPU compositor layer to eliminate scroll jitter */
+.sticky-bar-stable {
+  transform: translate3d(0, 0, 0);
+  -webkit-transform: translate3d(0, 0, 0);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  will-change: transform;
+}
+
 @keyframes bopoi-heart-pop {
   0% {
     transform: scale(0.8);

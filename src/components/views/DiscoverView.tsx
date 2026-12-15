@@ -51,6 +51,7 @@ import {
   postMatchesHashtag,
   roomMatchesHashtag,
 } from '../../utils/hashtags.ts';
+import { useStablePostOrder } from '../../hooks/useStablePostOrder.ts';
 
 type SearchResultTab = 'all' | 'people' | 'posts' | 'polls' | 'rooms';
 type ExploreSectionTab = 'explore' | 'trending' | 'polls' | 'rooms' | 'people';
@@ -198,18 +199,26 @@ export const DiscoverView: React.FC = () => {
     });
   }, [allPeople, q, selectedTopic, campusFilter, user.campus, socialPosts]);
 
-  const filteredPosts = useMemo(() => {
+  const filteredCandidatePosts = useMemo(() => {
     let base = socialPosts;
     if (activeHashtag) {
       base = base.filter((p) => postMatchesHashtag(p, activeHashtag));
     }
-    return searchAndRankPosts(base, q, {
-      topic: selectedTopic,
-      campusFilter,
-      userCampus: user.campus || 'Chrisland University',
-      sortBy,
-    });
-  }, [socialPosts, activeHashtag, q, selectedTopic, campusFilter, sortBy, user.campus]);
+    return base;
+  }, [socialPosts, activeHashtag]);
+
+  const filteredPosts = useStablePostOrder(
+    filteredCandidatePosts,
+    `search|${q}|${selectedTopic || ''}|${activeHashtag || ''}|${campusFilter}|${sortBy}`,
+    (base) =>
+      searchAndRankPosts(base, q, {
+        topic: selectedTopic,
+        campusFilter,
+        userCampus: user.campus || 'Chrisland University',
+        sortBy,
+      }),
+    { currentUserId: user.id, currentUsername: user.username }
+  );
 
   const filteredPolls = useMemo(
     () => filteredPosts.filter((p) => p.type === 'poll'),
@@ -224,34 +233,40 @@ export const DiscoverView: React.FC = () => {
     return searchAndRankRooms(baseRooms, q, { topic: selectedTopic });
   }, [rooms, activeHashtag, q, selectedTopic]);
 
-  const exploreRankedPosts = useMemo(() => {
+  const exploreBasePosts = useMemo(() => {
     const userCampusLower = (user.campus || '').trim().toLowerCase();
-    const base =
-      campusFilter === 'my-campus' && userCampusLower
-        ? socialPosts.filter(
-            (p) => (p.authorCampus || '').trim().toLowerCase() === userCampusLower
-          )
-        : socialPosts;
+    return campusFilter === 'my-campus' && userCampusLower
+      ? socialPosts.filter(
+          (p) => (p.authorCampus || '').trim().toLowerCase() === userCampusLower
+        )
+      : socialPosts;
+  }, [socialPosts, campusFilter, user.campus]);
 
-    if (sortBy === 'latest') {
-      return [...base].sort((a, b) => (b.createdTimestamp || 0) - (a.createdTimestamp || 0));
-    }
+  const exploreRankedPosts = useStablePostOrder(
+    exploreBasePosts,
+    `explore|${exploreTab}|${campusFilter}|${sortBy}`,
+    (base) => {
+      if (sortBy === 'latest') {
+        return [...base].sort((a, b) => (b.createdTimestamp || 0) - (a.createdTimestamp || 0));
+      }
 
-    return [...base].sort((a, b) => {
-      const scoreA =
-        (a.likes || 0) * 2 +
-        (a.commentsCount || 0) * 3 +
-        (a.sharesCount || 0) * 2 +
-        (a.pollTotalVotes || 0);
-      const scoreB =
-        (b.likes || 0) * 2 +
-        (b.commentsCount || 0) * 3 +
-        (b.sharesCount || 0) * 2 +
-        (b.pollTotalVotes || 0);
-      if (scoreB !== scoreA) return scoreB - scoreA;
-      return (b.createdTimestamp || 0) - (a.createdTimestamp || 0);
-    });
-  }, [socialPosts, campusFilter, user.campus, sortBy]);
+      return [...base].sort((a, b) => {
+        const scoreA =
+          (a.likes || 0) * 2 +
+          (a.commentsCount || 0) * 3 +
+          (a.sharesCount || 0) * 2 +
+          (a.pollTotalVotes || 0);
+        const scoreB =
+          (b.likes || 0) * 2 +
+          (b.commentsCount || 0) * 3 +
+          (b.sharesCount || 0) * 2 +
+          (b.pollTotalVotes || 0);
+        if (scoreB !== scoreA) return scoreB - scoreA;
+        return (b.createdTimestamp || 0) - (a.createdTimestamp || 0);
+      });
+    },
+    { currentUserId: user.id, currentUsername: user.username }
+  );
 
   const explorePolls = useMemo(
     () => exploreRankedPosts.filter((p) => p.type === 'poll'),
@@ -376,7 +391,7 @@ export const DiscoverView: React.FC = () => {
       <div
         id="discover-search-section"
         ref={searchSectionRef}
-        className="sticky top-[52px] lg:top-0 z-20 bg-white/95 dark:bg-[#0E0C14]/95 backdrop-blur-md border-b border-[#EAE6F0] dark:border-[#262036]"
+        className="sticky top-[52px] lg:top-0 z-20 sticky-bar-stable bg-white/95 dark:bg-[#0E0C14]/95 backdrop-blur-md border-b border-[#EAE6F0] dark:border-[#262036]"
       >
         <div className="px-4 sm:px-5 pt-3 pb-2.5 space-y-2.5">
           <div className="flex items-center justify-between gap-2">

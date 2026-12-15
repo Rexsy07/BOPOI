@@ -359,9 +359,9 @@ export const RoomsView: React.FC = () => {
   }, [trimmedSearch, activeTopicKey, activeTopicLabel, primaryTab]);
 
   return (
-    <div className="w-full flex flex-col bg-white dark:bg-[#0E0C14] text-[#191525] dark:text-[#F4F2FA] pb-14 overflow-x-clip">
+    <div className="w-full flex flex-col bg-white dark:bg-[#0E0C14] text-[#191525] dark:text-[#F4F2FA] pb-14">
       {/* Persistent Sticky Top Bar & Search */}
-      <header className="sticky top-[52px] lg:top-0 z-20 bg-white/95 dark:bg-[#0E0C14]/95 backdrop-blur-md">
+      <header className="sticky top-[52px] lg:top-0 z-20 sticky-bar-stable bg-white/95 dark:bg-[#0E0C14]/95 backdrop-blur-md">
         <div className="flex items-center justify-between gap-3 px-4 sm:px-5 h-[52px]">
           <div className="flex items-center gap-1 min-w-0">
             <button

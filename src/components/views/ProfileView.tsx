@@ -356,7 +356,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ initialTab = 'posts' }
   return (
     <div className="w-full flex flex-col bg-white dark:bg-[#0E0C14] text-[#191525] dark:text-[#F4F2FA] pb-12">
       {/* 1. Sticky Top Header */}
-      <div className="sticky top-[52px] lg:top-0 z-20 bg-white/95 dark:bg-[#0E0C14]/95 backdrop-blur-md border-b border-[#EAE6F0] dark:border-[#262036] px-4 sm:px-5 h-[52px] flex items-center justify-between gap-2">
+      <div className="sticky top-[52px] lg:top-0 z-20 sticky-bar-stable bg-white/95 dark:bg-[#0E0C14]/95 backdrop-blur-md border-b border-[#EAE6F0] dark:border-[#262036] px-4 sm:px-5 h-[52px] flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => goBack('home')}
@@ -642,7 +642,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({ initialTab = 'posts' }
       </section>
 
       {/* 3. Sticky 3-Column Underline Profile Tabs (Posts | Q&A | Saved) */}
-      <div className="sticky top-[104px] lg:top-[52px] z-10 bg-white/95 dark:bg-[#0E0C14]/95 backdrop-blur-md grid grid-cols-3 border-b border-[#EAE6F0] dark:border-[#262036]">
+      <div className="sticky top-[104px] lg:top-[52px] z-10 sticky-bar-stable bg-white/95 dark:bg-[#0E0C14]/95 backdrop-blur-md grid grid-cols-3 border-b border-[#EAE6F0] dark:border-[#262036]">
         {[
           { id: 'posts' as const, label: `Posts (${myPosts.length})` },
           { id: 'answers' as const, label: `Q&A (${myAnswersList.length})` },

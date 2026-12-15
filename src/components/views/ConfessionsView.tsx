@@ -4,9 +4,10 @@ import { computePostTrendingVelocityScore } from '../../lib/supabase.ts';
 import { ChevronLeft, Plus } from 'lucide-react';
 import { CreateConfessionIcon } from '../brand/icons/index.ts';
 import { FeedPostRow } from '../feed/FeedPostRow.tsx';
+import { useStablePostOrder } from '../../hooks/useStablePostOrder.ts';
 
 export const ConfessionsView: React.FC = () => {
-  const { socialPosts, accounts, goBack, openCreateWithHashtag } = useBopoi();
+  const { socialPosts, accounts, goBack, openCreateWithHashtag, user } = useBopoi();
 
   const [activeCategory, setActiveCategory] = useState<string>('All');
   const [sortOrder, setSortOrder] = useState<'latest' | 'top'>('latest');
@@ -19,28 +20,36 @@ export const ConfessionsView: React.FC = () => {
     return set;
   }, [accounts]);
 
-  const filteredConfessions = useMemo(() => {
+  const candidateConfessions = useMemo(() => {
     const confessions = socialPosts.filter((p) => p.type === 'confession');
-    const list =
-      activeCategory === 'All'
-        ? [...confessions]
-        : confessions.filter((p) => p.category?.toLowerCase() === activeCategory.toLowerCase());
-    const now = Date.now();
-    if (sortOrder === 'top') {
-      list.sort(
-        (a, b) =>
-          computePostTrendingVelocityScore(b, now) - computePostTrendingVelocityScore(a, now)
-      );
-    } else {
-      list.sort((a, b) => (b.createdTimestamp || 0) - (a.createdTimestamp || 0));
-    }
-    return list.sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0));
-  }, [socialPosts, activeCategory, sortOrder]);
+    return activeCategory === 'All'
+      ? confessions
+      : confessions.filter((p) => p.category?.toLowerCase() === activeCategory.toLowerCase());
+  }, [socialPosts, activeCategory]);
+
+  const filteredConfessions = useStablePostOrder(
+    candidateConfessions,
+    `confessions|${activeCategory}|${sortOrder}`,
+    (list) => {
+      const now = Date.now();
+      const sorted = [...list];
+      if (sortOrder === 'top') {
+        sorted.sort(
+          (a, b) =>
+            computePostTrendingVelocityScore(b, now) - computePostTrendingVelocityScore(a, now)
+        );
+      } else {
+        sorted.sort((a, b) => (b.createdTimestamp || 0) - (a.createdTimestamp || 0));
+      }
+      return sorted.sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0));
+    },
+    { currentUserId: user.id, currentUsername: user.username }
+  );
 
   return (
     <div className="w-full flex flex-col bg-white dark:bg-[#0E0C14] text-[#191525] dark:text-[#F4F2FA] pb-12">
       {/* 1. Sticky Hairline Header */}
-      <div className="sticky top-[52px] lg:top-0 z-20 bg-white/95 dark:bg-[#0E0C14]/95 backdrop-blur-md border-b border-[#EAE6F0] dark:border-[#262036]">
+      <div className="sticky top-[52px] lg:top-0 z-20 sticky-bar-stable bg-white/95 dark:bg-[#0E0C14]/95 backdrop-blur-md border-b border-[#EAE6F0] dark:border-[#262036]">
         <div className="flex items-center justify-between gap-3 px-4 sm:px-5 py-3">
           <div className="flex items-center gap-2 min-w-0">
             <button

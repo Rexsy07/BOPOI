@@ -52,6 +52,7 @@ import { KlipyGifPicker } from '../modals/KlipyGifPicker.tsx';
 import { GifPreviewMedia } from '../ui/GifPreviewMedia.tsx';
 import { CharProgressRing } from '../ui/CharProgressRing.tsx';
 import { computeTrendingHashtags, extractHashtagsFromText } from '../../utils/hashtags.ts';
+import { useStablePostOrder } from '../../hooks/useStablePostOrder.ts';
 
 const CAMPUS_DAILY_PROMPTS = [
   {
@@ -125,6 +126,7 @@ export const HomeView: React.FC = () => {
   const [isComposerFocused, setIsComposerFocused] = useState(false);
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [newIncomingCount, setNewIncomingCount] = useState(0);
+  const [refreshNonce, setRefreshNonce] = useState(0);
   const quickTextareaRef = useRef<HTMLTextAreaElement>(null);
   const seenPostIdsRef = useRef<Set<string>>(new Set(socialPosts.map((p) => p.id)));
   const socialPostsRef = useRef(socialPosts);
@@ -365,7 +367,7 @@ export const HomeView: React.FC = () => {
       .slice(0, 4);
   }, [user.id, user.username, user.campus, followEdges, creators, socialPosts, isFollowingUser]);
 
-  const filteredPosts = useMemo(() => {
+  const candidatePosts = useMemo(() => {
     let list = [...socialPosts];
 
     if (campusScope === 'my-campus' && user.campus) {
@@ -389,35 +391,45 @@ export const HomeView: React.FC = () => {
       });
     }
 
-    switch (feedTab) {
-      case 'following': {
-        const myLower = (user.username || '').toLowerCase();
-        const followingPosts = list.filter(
-          (p) =>
-            !p.isAnonymous &&
-            (userBanditContext.followedUsernames.has((p.authorUsername || '').toLowerCase()) ||
-              (myLower && (p.authorUsername || '').toLowerCase() === myLower) ||
-              (user.id && p.authorUserId === user.id))
-        );
-        followingPosts.sort((a, b) => b.createdTimestamp - a.createdTimestamp);
-        return followingPosts.sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0));
-      }
-      case 'latest':
-        list.sort((a, b) => b.createdTimestamp - a.createdTimestamp);
-        return list.sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0));
-      case 'trending': {
-        const now = Date.now();
-        list.sort(
-          (a, b) =>
-            computePostTrendingVelocityScore(b, now) - computePostTrendingVelocityScore(a, now)
-        );
-        return list.sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0));
-      }
-      case 'for-you':
-      default:
-        return rankSocialPostsWithBandit(list, userBanditContext);
+    if (feedTab === 'following') {
+      const myLower = (user.username || '').toLowerCase();
+      return list.filter(
+        (p) =>
+          !p.isAnonymous &&
+          (userBanditContext.followedUsernames.has((p.authorUsername || '').toLowerCase()) ||
+            (myLower && (p.authorUsername || '').toLowerCase() === myLower) ||
+            (user.id && p.authorUserId === user.id))
+      );
     }
-  }, [socialPosts, campusScope, feedCategory, feedTab, userBanditContext, user.id, user.username, user.campus]);
+
+    return list;
+  }, [socialPosts, campusScope, feedCategory, feedTab, userBanditContext.followedUsernames, user.id, user.username, user.campus]);
+
+  const filteredPosts = useStablePostOrder(
+    candidatePosts,
+    `${feedTab}|${feedCategory}|${campusScope}|${refreshNonce}`,
+    (list) => {
+      switch (feedTab) {
+        case 'following':
+        case 'latest': {
+          const sorted = [...list].sort((a, b) => b.createdTimestamp - a.createdTimestamp);
+          return sorted.sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0));
+        }
+        case 'trending': {
+          const now = Date.now();
+          const sorted = [...list].sort(
+            (a, b) =>
+              computePostTrendingVelocityScore(b, now) - computePostTrendingVelocityScore(a, now)
+          );
+          return sorted.sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0));
+        }
+        case 'for-you':
+        default:
+          return rankSocialPostsWithBandit(list, userBanditContext);
+      }
+    },
+    { currentUserId: user.id, currentUsername: user.username }
+  );
 
   const handleQuickSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -473,7 +485,7 @@ export const HomeView: React.FC = () => {
   return (
     <div className="w-full flex flex-col bg-white dark:bg-[#0E0C14] text-[#191525] dark:text-[#F4F2FA]">
       {/* 1. Compact Sticky Feed Switcher (stays <= 15% mobile sticky viewport cap) */}
-      <div className="sticky top-[52px] lg:top-0 z-20 bg-white/95 dark:bg-[#0E0C14]/95 backdrop-blur-md border-b border-[#EAE6F0] dark:border-[#262036]">
+      <div className="sticky top-[52px] lg:top-0 z-20 sticky-bar-stable bg-white/95 dark:bg-[#0E0C14]/95 backdrop-blur-md border-b border-[#EAE6F0] dark:border-[#262036]">
         <div className="grid grid-cols-4">
           {(['for-you', 'following', 'latest', 'trending'] as const).map((tab) => {
             const isActive = feedTab === tab;
@@ -491,6 +503,9 @@ export const HomeView: React.FC = () => {
                 type="button"
                 onClick={() => {
                   if (feedTab === tab) {
+                    setNewIncomingCount(0);
+                    seenPostIdsRef.current = new Set(socialPosts.map((p) => p.id));
+                    setRefreshNonce((n) => n + 1);
                     window.scrollTo({ top: 0, behavior: 'smooth' });
                   } else {
                     setFeedTab(tab);
@@ -1289,6 +1304,7 @@ export const HomeView: React.FC = () => {
           onClick={() => {
             setNewIncomingCount(0);
             seenPostIdsRef.current = new Set(socialPosts.map((p) => p.id));
+            setRefreshNonce((n) => n + 1);
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
           className="fixed top-[106px] lg:top-[56px] left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-full bg-[#5420F5] hover:bg-[#4314E2] text-white text-xs font-black shadow-xl transition-all cursor-pointer inline-flex items-center gap-1.5 animate-in fade-in slide-in-from-top-2"

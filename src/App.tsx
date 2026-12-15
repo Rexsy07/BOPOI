@@ -346,8 +346,8 @@ const AppContent: React.FC = () => {
   return (
     <div
       className={`${
-        isKeyboardOpen ? '' : 'min-h-dvh'
-      } w-full max-w-full overflow-x-clip overscroll-x-none flex flex-col bg-[#FAF9FC] dark:bg-[#09070D] text-[#191525] dark:text-[#F4F2FA] antialiased selection:bg-[#5420F5] selection:text-white ${
+        isKeyboardOpen ? '' : 'min-h-svh'
+      } w-full max-w-full flex flex-col bg-[#FAF9FC] dark:bg-[#09070D] text-[#191525] dark:text-[#F4F2FA] antialiased selection:bg-[#5420F5] selection:text-white ${
         !isStandaloneView && !isFullViewportChat && !isKeyboardOpen
           ? 'pb-[calc(58px+env(safe-area-inset-bottom))] lg:pb-0'
           : 'pb-0'
@@ -406,7 +406,7 @@ const AppContent: React.FC = () => {
 
       {/* Main Layout Shell */}
       {isStandaloneView ? (
-        <main className="flex-1 w-full min-w-0 flex flex-col overflow-x-clip">
+        <main className="flex-1 w-full min-w-0 flex flex-col">
           <ErrorBoundary key={activeView} compact onRecoverHome={() => setActiveView('home')}>
             <Suspense fallback={<FastViewSkeleton />}>{renderActiveView()}</Suspense>
           </ErrorBoundary>
@@ -416,7 +416,7 @@ const AppContent: React.FC = () => {
           <ErrorBoundary inline widgetName="Navigation Rail">
             <DesktopNavRail />
           </ErrorBoundary>
-          <main className="flex-1 min-w-0 max-w-5xl lg:border-x border-[#EAE6F0] dark:border-[#262036] bg-white dark:bg-[#0E0C14] min-h-dvh flex flex-col overflow-x-clip">
+          <main className="flex-1 min-w-0 max-w-5xl lg:border-x border-[#EAE6F0] dark:border-[#262036] bg-white dark:bg-[#0E0C14] min-h-svh flex flex-col">
             <ErrorBoundary key={activeView} compact onRecoverHome={() => setActiveView('home')}>
               <Suspense fallback={<FastViewSkeleton />}>{renderActiveView()}</Suspense>
             </ErrorBoundary>
@@ -427,11 +427,11 @@ const AppContent: React.FC = () => {
           <ErrorBoundary inline widgetName="Navigation Rail">
             <DesktopNavRail />
           </ErrorBoundary>
-          <main className="flex-1 min-w-0 max-w-[640px] lg:border-x border-[#EAE6F0] dark:border-[#262036] bg-white dark:bg-[#0E0C14] min-h-dvh flex flex-col overflow-x-clip">
+          <main className="flex-1 min-w-0 max-w-[640px] lg:border-x border-[#EAE6F0] dark:border-[#262036] bg-white dark:bg-[#0E0C14] min-h-svh flex flex-col">
             {activeAnnouncement && !isFullViewportChat && (
               <div
                 onClick={() => setActiveView(activeAnnouncement.actionView || 'home')}
-                className={`hidden lg:flex items-center justify-between gap-3 px-4 py-2 text-xs border-b cursor-pointer transition-colors ${
+                className={`flex items-center justify-between gap-3 px-4 py-2 text-xs border-b cursor-pointer transition-colors ${
                   activeAnnouncement.severity === 'urgent'
                     ? 'bg-rose-600 text-white border-rose-700'
                     : activeAnnouncement.severity === 'celebration'
