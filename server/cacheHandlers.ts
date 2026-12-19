@@ -344,6 +344,7 @@ export async function handleCachedRooms(req: ApiRequest, res: ApiResponse): Prom
 export interface CachedProfilesPayload {
   profiles: any[];
   follows: any[];
+  totalCount?: number;
   cachedAt: number;
 }
 
@@ -374,7 +375,7 @@ export async function handleCachedProfiles(req: ApiRequest, res: ApiResponse): P
           .from('profiles')
           .select(columns)
           .order('followers_count', { ascending: false })
-          .limit(120);
+          .limit(1000);
 
       let profileRes: { data: any[] | null; error: any };
       if (isSchemaBlocked('profiles_extended')) {
@@ -399,14 +400,23 @@ export async function handleCachedProfiles(req: ApiRequest, res: ApiResponse): P
         return copy;
       });
 
-      const { data: followRows } = await sb
-        .from('user_follows')
-        .select('follower_id, following_id, created_at')
-        .limit(600);
+      const [followRes, countRes] = await Promise.all([
+        sb
+          .from('user_follows')
+          .select('follower_id, following_id, created_at')
+          .limit(1000),
+        sb
+          .from('profiles')
+          .select('id', { count: 'exact', head: true }),
+      ]);
+
+      const exactTotal =
+        typeof countRes.count === 'number' ? countRes.count : sanitizedProfiles.length;
 
       return {
         profiles: sanitizedProfiles,
-        follows: Array.isArray(followRows) ? followRows : [],
+        follows: Array.isArray(followRes.data) ? followRes.data : [],
+        totalCount: exactTotal,
         cachedAt: Date.now(),
       };
     }

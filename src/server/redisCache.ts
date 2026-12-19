@@ -517,7 +517,7 @@ export const REDIS_TTL = {
 export const CACHE_KEYS = {
   PUBLIC_FEED_PREFIX: 'pub:feed:v1',
   PUBLIC_ROOMS: 'pub:rooms:v1',
-  PUBLIC_PROFILES: 'pub:profiles:v1',
+  PUBLIC_PROFILES: 'pub:profiles:v2',
   PUBLIC_ANSWERS: 'pub:answers:v1',
 };
 

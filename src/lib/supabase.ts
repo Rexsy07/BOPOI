@@ -2047,7 +2047,7 @@ export async function fetchSupabaseProfiles(
         .from('profiles')
         .select(columns)
         .order('followers_count', { ascending: false })
-        .limit(120);
+        .limit(1000);
 
     const cachedProfilesRes = await fetchPublicCacheJson<{
       profiles?: any[];
@@ -2158,7 +2158,7 @@ export async function fetchSupabaseProfiles(
         const res = await supabase
           .from('user_follows')
           .select('follower_id, following_id, created_at')
-          .limit(600);
+          .limit(1000);
         followRows = Array.isArray(res.data) ? res.data : null;
       } catch (followErr) {
         logSupabaseWarn('fetch_user_follows_fallback', followErr);
