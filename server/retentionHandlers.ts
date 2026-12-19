@@ -139,29 +139,8 @@ async function authenticateRequest(
   if (!sb) return null;
   const token = extractBearerToken(req);
   if (!token) return null;
-
-  try {
-    const { data, error } = await sb.auth.getUser(token);
-    if (error || !data?.user?.id) return null;
-
-    const { data: profile } = await sb
-      .from('profiles')
-      .select('id, username, role, is_admin, is_suspended')
-      .eq('id', data.user.id)
-      .maybeSingle();
-
-    const isAdmin = Boolean(profile?.is_admin || profile?.role === 'admin');
-    const isSuspended = Boolean(profile?.is_suspended);
-    return {
-      user: { id: data.user.id, email: data.user.email },
-      profile: profile || null,
-      isAdmin,
-      isSuspended,
-    };
-  } catch (err) {
-    logServerWarn('retention:auth', 'Bearer authentication check failed', err);
-    return null;
-  }
+  const { authenticateBearerWithCache } = await import('./authSessionCache.js');
+  return authenticateBearerWithCache(token, sb);
 }
 
 export async function handleVectorListener(req: ApiRequest, res: ApiResponse): Promise<void> {
@@ -887,9 +866,13 @@ export async function handleRetentionTelemetry(req: ApiRequest, res: ApiResponse
     }
   }
 
+  const redisPing = await redisCache.pingRemote();
   sendJson(res, 200, {
     ok: true,
-    redis: redisCache.getTelemetry(),
+    redis: {
+      ...redisCache.getTelemetry(),
+      ping: redisPing,
+    },
     vectorEdgeListener: getVectorListenerStatus(),
   });
 }

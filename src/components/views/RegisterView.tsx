@@ -121,6 +121,36 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
     let cancelled = false;
 
     const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(
+          `/api/auth/check-username?username=${encodeURIComponent(clean)}`,
+          { method: 'GET', cache: 'no-store' }
+        );
+        if (cancelled) return;
+        if (res.ok) {
+          const json = (await res.json()) as {
+            ok?: boolean;
+            status?: 'available' | 'taken' | 'too-short' | 'invalid' | 'unknown';
+          };
+          if (json?.status === 'taken') {
+            setUsernameStatus('taken');
+            return;
+          }
+          if (json?.status === 'available') {
+            setUsernameStatus('available');
+            return;
+          }
+          setUsernameStatus('unknown');
+          return;
+        }
+        if (res.status === 503 || res.status === 429) {
+          setUsernameStatus('unknown');
+          return;
+        }
+      } catch (err) {
+        logClientWarn('register_username_check_api', err);
+      }
+
       if (supabase) {
         let abortTimer: ReturnType<typeof setTimeout> | null = null;
         try {

@@ -11,6 +11,9 @@
     },
     "api/gifs/*.ts": {
       "maxDuration": 15
+    },
+    "api/cache/*.ts": {
+      "maxDuration": 15
     }
   },
   "rewrites": [

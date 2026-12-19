@@ -19,7 +19,20 @@ import {
   handleFeedCandidates,
   handleRetentionTelemetry,
 } from './server/retentionHandlers.ts';
-import { handleAnonymousSignup } from './server/authHandlers.ts';
+import {
+  handleAnonymousSignup,
+  handleCheckUsername,
+  handleLogin,
+} from './server/authHandlers.ts';
+import {
+  handleCachedFeed,
+  handleCachedRooms,
+  handleCachedProfiles,
+  handleCachedAnswers,
+  handleCacheInvalidate,
+} from './server/cacheHandlers.ts';
+import { authenticateBearerWithCache } from './server/authSessionCache.ts';
+import { CACHE_KEYS, redisCache } from './src/server/redisCache.ts';
 import { fetchKlipyCatalog } from './server/klipy.ts';
 import { sanitizeSafeMediaUrl, sanitizeHexColor } from './src/utils/urlSanitizer.ts';
 import { StartupEnvError, validateServerEnv } from './src/server/env.ts';
@@ -76,29 +89,7 @@ async function authenticateRequest(
   if (!authHeader.toLowerCase().startsWith('bearer ')) return null;
   const token = authHeader.slice(7).trim();
   if (!token || token.length > 8192) return null;
-
-  try {
-    const { data, error } = await sb.auth.getUser(token);
-    if (error || !data?.user?.id) return null;
-
-    const { data: profile } = await sb
-      .from('profiles')
-      .select('id, username, role, is_admin, is_suspended')
-      .eq('id', data.user.id)
-      .maybeSingle();
-
-    const isAdmin = Boolean(profile?.is_admin || profile?.role === 'admin');
-    const isSuspended = Boolean(profile?.is_suspended);
-    return {
-      user: { id: data.user.id, email: data.user.email },
-      profile: profile || null,
-      isAdmin,
-      isSuspended,
-    };
-  } catch (err) {
-    logServerWarn('auth', 'authenticateRequest failed', err);
-    return null;
-  }
+  return authenticateBearerWithCache(token, sb);
 }
 
 function isAllowedUploadMagicBytes(buf: Buffer, mime: string): boolean {
@@ -287,10 +278,41 @@ async function startServer() {
   startSupabaseVectorEdgeSubscription();
 
   // ==========================================================================
-  // 0. EMAIL-FREE ANONYMOUS ACCOUNT SIGNUP ENDPOINT
+  // 0. EMAIL-FREE ANONYMOUS ACCOUNT SIGNUP, LOGIN & USERNAME CHECK ENDPOINTS
   // ==========================================================================
   app.post('/api/auth/signup', strictApiLimiter, (req, res) => {
     void handleAnonymousSignup(req, res);
+  });
+
+  app.post('/api/auth/login', strictApiLimiter, (req, res) => {
+    void handleLogin(req, res);
+  });
+
+  app.get('/api/auth/check-username', (req, res) => {
+    void handleCheckUsername(req, res);
+  });
+
+  // ==========================================================================
+  // 0B. UPSTASH REDIS READ-THROUGH CACHE ENDPOINTS (FEED, ROOMS, PROFILES, ANSWERS)
+  // ==========================================================================
+  app.get('/api/cache/feed', (req, res) => {
+    void handleCachedFeed(req, res);
+  });
+
+  app.get('/api/cache/rooms', (req, res) => {
+    void handleCachedRooms(req, res);
+  });
+
+  app.get('/api/cache/profiles', (req, res) => {
+    void handleCachedProfiles(req, res);
+  });
+
+  app.get('/api/cache/answers', (req, res) => {
+    void handleCachedAnswers(req, res);
+  });
+
+  app.post('/api/cache/invalidate', strictApiLimiter, (req, res) => {
+    void handleCacheInvalidate(req, res);
   });
 
   // ==========================================================================
@@ -411,6 +433,8 @@ async function startServer() {
 
       if (error) {
         logServerWarn('rooms.syncIcon', 'Supabase update failed', error);
+      } else if (Array.isArray(rows) && rows.length > 0) {
+        await redisCache.delMany([CACHE_KEYS.PUBLIC_ROOMS]);
       }
 
       res.json({
@@ -663,6 +687,8 @@ async function startServer() {
 
       if (error) {
         logServerWarn('rooms.sendMessage', 'Supabase insert failed', error);
+      } else if (inserted?.id) {
+        await redisCache.delMany([CACHE_KEYS.PUBLIC_ROOMS]);
       }
 
       res.json({

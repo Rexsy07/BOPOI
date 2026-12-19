@@ -4573,76 +4573,144 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         let targetEmail = query.includes('@') ? query : (found?.email || '').trim().toLowerCase();
         let preloadedProfile: any = null;
         let resolvedFromProfile = false;
+        let data: { user: any; session: any } = { user: null, session: null };
+        let error: any = null;
+        let handledByServerLogin = false;
 
-        if (!targetEmail) {
-          try {
-            const rpcRes = await withAuthTimeout(
-              sb.rpc('resolve_login_email', { p_username: query }),
-              6000,
-              'Request timed out — please check your connection and try again.'
-            );
-            if (!rpcRes.error && typeof rpcRes.data === 'string' && rpcRes.data.includes('@')) {
-              targetEmail = rpcRes.data.trim().toLowerCase();
-              resolvedFromProfile = true;
-            } else if (rpcRes.error && isSupabaseConnectivityError(rpcRes.error)) {
+        try {
+          const serverRes = await withAuthTimeout(
+            fetch('/api/auth/login', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ identifier: query, password }),
+            }),
+            12000,
+            'Request timed out — please check your connection and try again.'
+          );
+
+          if (serverRes.ok) {
+            const payload = (await serverRes.json()) as {
+              ok?: boolean;
+              session?: { access_token?: string; refresh_token?: string };
+              user?: any;
+              profile?: any;
+            };
+            if (payload?.ok && payload.session?.access_token && payload.session?.refresh_token) {
+              const setRes = await sb.auth.setSession({
+                access_token: payload.session.access_token,
+                refresh_token: payload.session.refresh_token,
+              });
+              data = {
+                user: setRes.data?.user || payload.user,
+                session: setRes.data?.session || payload.session,
+              };
+              preloadedProfile = payload.profile || null;
+              if (payload.user?.email) targetEmail = String(payload.user.email).toLowerCase();
+              handledByServerLogin = Boolean(data.user && data.session);
+            }
+          } else if (serverRes.status !== 404 && serverRes.status !== 405) {
+            const errPayload = (await serverRes.json().catch(() => ({}))) as {
+              fallbackToClient?: boolean;
+              error?: string;
+            };
+            if (!errPayload?.fallbackToClient) {
               pendingAuthTransitionRef.current = false;
               pendingAuthTransitionSinceRef.current = 0;
-              logSupabaseWarn('resolve_login_email_rpc', rpcRes.error);
               return {
                 success: false,
-                error: formatFriendlyAuthError(rpcRes.error, 'login'),
+                error:
+                  errPayload?.error ||
+                  (serverRes.status === 503
+                    ? 'Authentication server is temporarily busy. Please try again shortly.'
+                    : 'Incorrect username/email or password. Please try again.'),
               };
             }
-          } catch (err) {
-            logSupabaseWarn('resolve_login_email_rpc', err);
-            if (isSupabaseConnectivityError(err)) {
-              pendingAuthTransitionRef.current = false;
-              pendingAuthTransitionSinceRef.current = 0;
-              return {
-                success: false,
-                error: formatFriendlyAuthError(err, 'login'),
-              };
+          }
+        } catch (err) {
+          logSupabaseWarn('server_login_endpoint', err);
+          if (isSupabaseConnectivityError(err)) {
+            pendingAuthTransitionRef.current = false;
+            pendingAuthTransitionSinceRef.current = 0;
+            return {
+              success: false,
+              error: formatFriendlyAuthError(err, 'login'),
+            };
+          }
+        }
+
+        if (!handledByServerLogin) {
+          if (!targetEmail) {
+            try {
+              const rpcRes = await withAuthTimeout(
+                sb.rpc('resolve_login_email', { p_username: query }),
+                6000,
+                'Request timed out — please check your connection and try again.'
+              );
+              if (!rpcRes.error && typeof rpcRes.data === 'string' && rpcRes.data.includes('@')) {
+                targetEmail = rpcRes.data.trim().toLowerCase();
+                resolvedFromProfile = true;
+              } else if (rpcRes.error && isSupabaseConnectivityError(rpcRes.error)) {
+                pendingAuthTransitionRef.current = false;
+                pendingAuthTransitionSinceRef.current = 0;
+                logSupabaseWarn('resolve_login_email_rpc', rpcRes.error);
+                return {
+                  success: false,
+                  error: formatFriendlyAuthError(rpcRes.error, 'login'),
+                };
+              }
+            } catch (err) {
+              logSupabaseWarn('resolve_login_email_rpc', err);
+              if (isSupabaseConnectivityError(err)) {
+                pendingAuthTransitionRef.current = false;
+                pendingAuthTransitionSinceRef.current = 0;
+                return {
+                  success: false,
+                  error: formatFriendlyAuthError(err, 'login'),
+                };
+              }
+            }
+
+            if (!targetEmail) {
+              const { data: lookupRows, error: lookupError } = await withAuthTimeout(
+                sb.from('profiles').select('id, username, email').ilike('username', query).limit(1),
+                10000,
+                'Request timed out — please check your connection and try again.'
+              );
+              if (lookupError && isSupabaseConnectivityError(lookupError)) {
+                pendingAuthTransitionRef.current = false;
+                pendingAuthTransitionSinceRef.current = 0;
+                logSupabaseWarn('login_profile_lookup', lookupError);
+                return {
+                  success: false,
+                  error: formatFriendlyAuthError(lookupError, 'login'),
+                };
+              }
+              const lookupRow = Array.isArray(lookupRows) ? lookupRows[0] : null;
+              if (lookupRow) {
+                preloadedProfile = lookupRow;
+                if (lookupRow.email) {
+                  targetEmail = String(lookupRow.email).trim().toLowerCase();
+                  resolvedFromProfile = true;
+                }
+              }
             }
           }
 
           if (!targetEmail) {
-            const { data: lookupRows, error: lookupError } = await withAuthTimeout(
-              sb.from('profiles').select('id, username, email').ilike('username', query).limit(1),
-              10000,
-              'Request timed out — please check your connection and try again.'
-            );
-            if (lookupError && isSupabaseConnectivityError(lookupError)) {
-              pendingAuthTransitionRef.current = false;
-              pendingAuthTransitionSinceRef.current = 0;
-              logSupabaseWarn('login_profile_lookup', lookupError);
-              return {
-                success: false,
-                error: formatFriendlyAuthError(lookupError, 'login'),
-              };
-            }
-            const lookupRow = Array.isArray(lookupRows) ? lookupRows[0] : null;
-            if (lookupRow) {
-              preloadedProfile = lookupRow;
-              if (lookupRow.email) {
-                targetEmail = String(lookupRow.email).trim().toLowerCase();
-                resolvedFromProfile = true;
-              }
-            }
+            targetEmail = `${query}@anon.bopoi.app`;
           }
-        }
 
-        if (!targetEmail) {
-          targetEmail = `${query}@anon.bopoi.app`;
+          const signInRes = await withAuthTimeout(
+            sb.auth.signInWithPassword({
+              email: targetEmail,
+              password,
+            }),
+            15000,
+            'Request timed out — please check your connection and try again.'
+          );
+          data = signInRes.data;
+          error = signInRes.error;
         }
-
-        let { data, error } = await withAuthTimeout(
-          sb.auth.signInWithPassword({
-            email: targetEmail,
-            password,
-          }),
-          15000,
-          'Request timed out — please check your connection and try again.'
-        );
 
         // If profiles lookup was empty and user had a legacy @bopoi.edu.ng alias, try that once
         if (

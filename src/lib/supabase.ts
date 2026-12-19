@@ -250,6 +250,53 @@ export function markApiRouteUnavailable(path: string, status?: number): void {
   }
 }
 
+async function fetchPublicCacheJson<T>(path: string, timeoutMs = 4500): Promise<T | null> {
+  if (typeof window === 'undefined' || isApiRouteUnavailable(path)) return null;
+  try {
+    const res = await fetchWithTimeout(path, { method: 'GET' }, timeoutMs);
+    if (res.status === 404 || res.status === 405) {
+      markApiRouteUnavailable(path, res.status);
+      return null;
+    }
+    if (!res.ok) return null;
+    const json = (await res.json()) as { ok?: boolean } & T;
+    if (!json || json.ok !== true) return null;
+    return json;
+  } catch {
+    return null;
+  }
+}
+
+export function invalidateServerCache(
+  scopes: Array<'feed' | 'rooms' | 'profiles' | 'answers'>
+): void {
+  if (typeof window === 'undefined' || scopes.length === 0) return;
+  if (isApiRouteUnavailable('/api/cache/invalidate')) return;
+  void (async () => {
+    try {
+      const authHeaders = await getSupabaseAuthHeaders();
+      if (supabase && !authHeaders.Authorization) return;
+      const res = await fetchWithTimeout(
+        '/api/cache/invalidate',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...authHeaders,
+          },
+          body: JSON.stringify({ scopes }),
+        },
+        3000
+      );
+      if (res.status === 404 || res.status === 405) {
+        markApiRouteUnavailable('/api/cache/invalidate', res.status);
+      }
+    } catch {
+      // Non-blocking best-effort cache invalidation
+    }
+  })();
+}
+
 export async function getSupabaseAuthHeaders(): Promise<Record<string, string>> {
   if (!supabase) return {};
   if (cachedAccessToken) {
@@ -760,17 +807,31 @@ export async function fetchSupabaseSocialPosts(
       return query;
     };
 
-    const { data: postsRows, error } = await runSupabaseRead('fetch_social_posts', async () => {
-      if (isExtendedSchemaBlocked('social_posts_extended')) {
-        return runPostQuery(SOCIAL_POST_CORE_COLUMNS);
-      }
-      const res = await runPostQuery(SOCIAL_POST_EXTENDED_COLUMNS);
-      if (res.error && isMissingColumnError(res.error)) {
-        blockExtendedSchemaTemporarily('social_posts_extended');
-        return runPostQuery(SOCIAL_POST_CORE_COLUMNS);
-      }
-      return res;
-    });
+    const qs = new URLSearchParams({ limit: String(batchLimit) });
+    if (options?.beforeCreatedAt) qs.set('beforeCreatedAt', options.beforeCreatedAt);
+    const cachedFeed = await fetchPublicCacheJson<{
+      posts?: any[];
+      pollCountsByPost?: Record<string, { optionCounts: Record<string, number>; total: number }>;
+    }>(`/api/cache/feed?${qs.toString()}`);
+
+    let postsRows: any[] | null = Array.isArray(cachedFeed?.posts) ? cachedFeed.posts : null;
+    let error: any = null;
+
+    if (!postsRows) {
+      const directRes = await runSupabaseRead('fetch_social_posts', async () => {
+        if (isExtendedSchemaBlocked('social_posts_extended')) {
+          return runPostQuery(SOCIAL_POST_CORE_COLUMNS);
+        }
+        const res = await runPostQuery(SOCIAL_POST_EXTENDED_COLUMNS);
+        if (res.error && isMissingColumnError(res.error)) {
+          blockExtendedSchemaTemporarily('social_posts_extended');
+          return runPostQuery(SOCIAL_POST_CORE_COLUMNS);
+        }
+        return res;
+      });
+      postsRows = directRes.data as any[] | null;
+      error = directRes.error;
+    }
 
     if (error || !postsRows) return null;
 
@@ -832,7 +893,7 @@ export async function fetchSupabaseSocialPosts(
               : Promise.resolve({ data: [] as any[], error: null }),
           ])
         : Promise.resolve(null),
-      pollPostIds.length > 0
+      !cachedFeed?.pollCountsByPost && pollPostIds.length > 0
         ? sb
             .from('poll_votes')
             .select('post_id, option_id, user_id')
@@ -849,7 +910,19 @@ export async function fetchSupabaseSocialPosts(
       pollVotesRes.data?.forEach((r: any) => userPollVotes.set(r.post_id, r.option_id));
     }
 
-    if (allPollVotesRes && !allPollVotesRes.error && Array.isArray(allPollVotesRes.data)) {
+    if (cachedFeed?.pollCountsByPost) {
+      Object.entries(cachedFeed.pollCountsByPost).forEach(([postKey, agg]) => {
+        if (!agg || typeof agg !== 'object') return;
+        const optionCounts = new Map<string, number>();
+        Object.entries(agg.optionCounts || {}).forEach(([optId, count]) => {
+          optionCounts.set(optId, Number(count) || 0);
+        });
+        authoritativePollCounts.set(postKey, {
+          optionCounts,
+          total: Number(agg.total) || 0,
+        });
+      });
+    } else if (allPollVotesRes && !allPollVotesRes.error && Array.isArray(allPollVotesRes.data)) {
       const perPostVoterMap = new Map<string, Map<string, string>>();
       for (const voteRow of allPollVotesRes.data as any[]) {
         if (!voteRow?.post_id || !voteRow?.option_id || !voteRow?.user_id) continue;
@@ -1460,32 +1533,40 @@ export async function fetchSupabaseRooms(currentUserId?: string): Promise<Commun
         .order('created_at', { ascending: false })
         .limit(40);
 
-    const { data: roomRows, error } = await runSupabaseRead<any[]>('fetch_community_rooms', async () => {
-      if (!isExtendedSchemaBlocked('community_rooms_extended')) {
-        const fullExtended = await runFullRoomsQuery(COMMUNITY_ROOM_EXTENDED_COLUMNS);
-        if (!fullExtended.error) {
-          return { data: (fullExtended.data as any[] | null) ?? null, error: null };
+    const cachedRooms = await fetchPublicCacheJson<{ rooms?: any[] }>('/api/cache/rooms');
+    let roomRows: any[] | null = Array.isArray(cachedRooms?.rooms) ? cachedRooms.rooms : null;
+    let error: any = null;
+
+    if (!roomRows) {
+      const directRooms = await runSupabaseRead<any[]>('fetch_community_rooms', async () => {
+        if (!isExtendedSchemaBlocked('community_rooms_extended')) {
+          const fullExtended = await runFullRoomsQuery(COMMUNITY_ROOM_EXTENDED_COLUMNS);
+          if (!fullExtended.error) {
+            return { data: (fullExtended.data as any[] | null) ?? null, error: null };
+          }
+          // Only fall back on missing column / schema mismatch — never cascade 4x on timeouts or 429 pool exhaustion
+          if (!isMissingColumnError(fullExtended.error)) {
+            return { data: null, error: fullExtended.error };
+          }
+          blockExtendedSchemaTemporarily('community_rooms_extended');
         }
-        // Only fall back on missing column / schema mismatch — never cascade 4x on timeouts or 429 pool exhaustion
-        if (!isMissingColumnError(fullExtended.error)) {
-          return { data: null, error: fullExtended.error };
+
+        const fullCore = await runFullRoomsQuery(COMMUNITY_ROOM_CORE_COLUMNS);
+        if (!fullCore.error || !isMissingColumnError(fullCore.error)) {
+          return { data: (fullCore.data as any[] | null) ?? null, error: fullCore.error };
         }
-        blockExtendedSchemaTemporarily('community_rooms_extended');
-      }
 
-      const fullCore = await runFullRoomsQuery(COMMUNITY_ROOM_CORE_COLUMNS);
-      if (!fullCore.error || !isMissingColumnError(fullCore.error)) {
-        return { data: (fullCore.data as any[] | null) ?? null, error: fullCore.error };
-      }
+        const coreWithMsgs = await runCoreRoomsQuery();
+        if (!coreWithMsgs.error || !isMissingColumnError(coreWithMsgs.error)) {
+          return { data: (coreWithMsgs.data as any[] | null) ?? null, error: coreWithMsgs.error };
+        }
 
-      const coreWithMsgs = await runCoreRoomsQuery();
-      if (!coreWithMsgs.error || !isMissingColumnError(coreWithMsgs.error)) {
-        return { data: (coreWithMsgs.data as any[] | null) ?? null, error: coreWithMsgs.error };
-      }
-
-      const minimal = await runMinimalRoomsQuery();
-      return { data: (minimal.data as any[] | null) ?? null, error: minimal.error };
-    });
+        const minimal = await runMinimalRoomsQuery();
+        return { data: (minimal.data as any[] | null) ?? null, error: minimal.error };
+      });
+      roomRows = directRooms.data;
+      error = directRooms.error;
+    }
 
     if (error || !roomRows) return null;
 
@@ -1830,13 +1911,21 @@ export async function fetchSupabaseAnswers(): Promise<Record<string, MessageAnsw
   if (!supabase) return null;
   const sb = supabase;
   try {
-    const { data, error } = await runSupabaseRead('fetch_message_answers', async () =>
-      sb
-        .from('message_answers')
-        .select(MESSAGE_ANSWER_COLUMNS)
-        .order('created_at', { ascending: false })
-        .limit(250)
-    );
+    const cachedAnswers = await fetchPublicCacheJson<{ answers?: any[] }>('/api/cache/answers');
+    let data: any[] | null = Array.isArray(cachedAnswers?.answers) ? cachedAnswers.answers : null;
+    let error: any = null;
+
+    if (!data) {
+      const directRes = await runSupabaseRead('fetch_message_answers', async () =>
+        sb
+          .from('message_answers')
+          .select(MESSAGE_ANSWER_COLUMNS)
+          .order('created_at', { ascending: false })
+          .limit(250)
+      );
+      data = directRes.data as any[] | null;
+      error = directRes.error;
+    }
 
     if (error || !data) return null;
 
@@ -1945,17 +2034,31 @@ export async function fetchSupabaseProfiles(
         .order('followers_count', { ascending: false })
         .limit(120);
 
-    const { data: rows, error } = await runSupabaseRead('fetch_profiles', async () => {
-      if (isExtendedSchemaBlocked('profiles_extended')) {
-        return runProfilesQuery(PUBLIC_PROFILE_CORE_COLUMNS);
-      }
-      const res = await runProfilesQuery(PUBLIC_PROFILE_EXTENDED_COLUMNS);
-      if (res.error && isMissingColumnError(res.error)) {
-        blockExtendedSchemaTemporarily('profiles_extended');
-        return runProfilesQuery(PUBLIC_PROFILE_CORE_COLUMNS);
-      }
-      return res;
-    });
+    const cachedProfilesRes = await fetchPublicCacheJson<{
+      profiles?: any[];
+      follows?: any[];
+    }>('/api/cache/profiles');
+
+    let rows: any[] | null = Array.isArray(cachedProfilesRes?.profiles)
+      ? cachedProfilesRes.profiles
+      : null;
+    let error: any = null;
+
+    if (!rows) {
+      const directProfiles = await runSupabaseRead('fetch_profiles', async () => {
+        if (isExtendedSchemaBlocked('profiles_extended')) {
+          return runProfilesQuery(PUBLIC_PROFILE_CORE_COLUMNS);
+        }
+        const res = await runProfilesQuery(PUBLIC_PROFILE_EXTENDED_COLUMNS);
+        if (res.error && isMissingColumnError(res.error)) {
+          blockExtendedSchemaTemporarily('profiles_extended');
+          return runProfilesQuery(PUBLIC_PROFILE_CORE_COLUMNS);
+        }
+        return res;
+      });
+      rows = directProfiles.data as any[] | null;
+      error = directProfiles.error;
+    }
 
     if (error || !rows) return null;
 
@@ -2031,11 +2134,15 @@ export async function fetchSupabaseProfiles(
       }
     });
 
-    // Fetch all follow relationships from Supabase user_follows
-    const { data: followRows } = await supabase
-      .from('user_follows')
-      .select('follower_id, following_id, created_at')
-      .limit(600);
+    // Reuse cached public follow edges from Upstash Redis when available
+    const followRows = Array.isArray(cachedProfilesRes?.follows)
+      ? cachedProfilesRes.follows
+      : (
+          await supabase
+            .from('user_follows')
+            .select('follower_id, following_id, created_at')
+            .limit(600)
+        ).data;
 
     const tombstones = getLocalUnfollowTombstones();
     const localEdges = getLocalFollowEdges();

@@ -55,6 +55,14 @@ export const anonymousSignupSchema = z.object({
   avatarUrl: z.string().max(500).optional(),
 });
 
+export const authLoginSchema = z.object({
+  identifier: safePlainText(160, 1).transform((v) => v.replace(/^@/, '').trim().toLowerCase()),
+  password: z
+    .string()
+    .min(1, 'Password is required.')
+    .max(128, 'Password is too long.'),
+});
+
 export const vectorListenerSchema = z.object({
   postId: safePlainText(100, 1),
   type: safePlainText(40, 0).optional(),
