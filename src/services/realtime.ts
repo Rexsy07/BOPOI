@@ -490,40 +490,6 @@ export function initRealtimeSubscriptions(
         {
           event: '*',
           schema: 'public',
-          table: 'room_presence',
-        },
-        (payload: RealtimePostgresChangesPayload<RawRoomPresenceRow>) => {
-          if (
-            (payload.eventType === 'INSERT' || payload.eventType === 'UPDATE') &&
-            payload.new
-          ) {
-            const raw = payload.new;
-            if (raw.room_id && raw.user_id && raw.last_seen_at) {
-              const seenTs = new Date(raw.last_seen_at).getTime();
-              if (!Number.isNaN(seenTs)) {
-                handlers.onRoomPresenceUpsert?.(
-                  String(raw.room_id),
-                  String(raw.user_id),
-                  seenTs
-                );
-              }
-            }
-          } else if (payload.eventType === 'DELETE' && payload.old) {
-            const oldRow = payload.old as Partial<RawRoomPresenceRow>;
-            if (oldRow.room_id && oldRow.user_id) {
-              handlers.onRoomPresenceDelete?.(
-                String(oldRow.room_id),
-                String(oldRow.user_id)
-              );
-            }
-          }
-        }
-      )
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
           table: 'community_rooms',
         },
         (payload: RealtimePostgresChangesPayload<RawCommunityRoomRow>) => {
@@ -590,8 +556,8 @@ export function initRealtimeSubscriptions(
         status === 'CLOSED'
       ) {
         if (reconnectTimer) return;
-        const baseDelay = Math.min(30000, 2500 * Math.pow(1.6, retryAttempt));
-        const jitter = Math.floor(Math.random() * 600);
+        const baseDelay = Math.min(45000, 5000 * Math.pow(1.6, retryAttempt));
+        const jitter = Math.floor(Math.random() * 2000);
         retryAttempt = Math.min(retryAttempt + 1, 8);
         reconnectTimer = setTimeout(() => {
           reconnectTimer = null;

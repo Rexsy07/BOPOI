@@ -59,9 +59,10 @@ describe('Redis offload cache layer', () => {
     expect(getLoginEmailMapKey(' Bob_2 ')).toBe('auth:login_email:bob_2');
   });
 
-  it('reports telemetry including remoteConfigured, coalesced, and staleServes', () => {
+  it('reports telemetry including remoteConfigured, remoteHealthy, coalesced, and staleServes', () => {
     const t = redisCache.getTelemetry();
     expect(typeof t.remoteConfigured).toBe('boolean');
+    expect(typeof t.remoteHealthy).toBe('boolean');
     expect(typeof t.coalesced).toBe('number');
     expect(typeof t.staleServes).toBe('number');
     expect(typeof t.remoteErrors).toBe('number');

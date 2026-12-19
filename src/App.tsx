@@ -585,7 +585,11 @@ const AppContent: React.FC = () => {
       )}
 
       {/* Website Footer ONLY on public pre-login landing page */}
-      {activeView === 'landing' && <SiteFooter />}
+      {activeView === 'landing' && (
+        <ErrorBoundary inline widgetName="Footer">
+          <SiteFooter />
+        </ErrorBoundary>
+      )}
     </div>
   );
 };

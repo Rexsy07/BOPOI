@@ -25,6 +25,7 @@ export interface RedisCacheTelemetry {
   staleServes: number;
   remoteErrors: number;
   remoteConfigured: boolean;
+  remoteHealthy: boolean;
   activeKeys: number;
   hitRate: number;
 }
@@ -34,6 +35,10 @@ export interface CachedFetchResult<T> {
   source: 'memory-cache' | 'redis-cache' | 'origin' | 'stale-fallback';
   stale: boolean;
 }
+
+const MAX_REMOTE_VALUE_BYTES = 900_000;
+const REMOTE_FAILURE_THRESHOLD = 3;
+const REMOTE_BACKOFF_MS = 15_000;
 
 class TieredRedisCache {
   private memoryStore = new Map<string, CacheEntry>();
@@ -46,6 +51,8 @@ class TieredRedisCache {
   private coalesced = 0;
   private staleServes = 0;
   private remoteErrors = 0;
+  private remoteConsecutiveFailures = 0;
+  private remoteBackoffUntil = 0;
 
   constructor(maxEntries = 2500) {
     this.maxEntries = maxEntries;
@@ -61,6 +68,29 @@ class TieredRedisCache {
 
   get isRemoteConfigured(): boolean {
     return Boolean(this.restUrl && this.restToken);
+  }
+
+  private get isRemoteAvailable(): boolean {
+    if (!this.isRemoteConfigured) return false;
+    if (this.remoteBackoffUntil > Date.now()) return false;
+    if (this.remoteBackoffUntil > 0) {
+      this.remoteBackoffUntil = 0;
+      this.remoteConsecutiveFailures = 0;
+    }
+    return true;
+  }
+
+  private recordRemoteSuccess(): void {
+    this.remoteConsecutiveFailures = 0;
+    this.remoteBackoffUntil = 0;
+  }
+
+  private recordRemoteFailure(): void {
+    this.remoteErrors++;
+    this.remoteConsecutiveFailures++;
+    if (this.remoteConsecutiveFailures >= REMOTE_FAILURE_THRESHOLD) {
+      this.remoteBackoffUntil = Date.now() + REMOTE_BACKOFF_MS;
+    }
   }
 
   private evictIfNeeded(): void {
@@ -100,7 +130,7 @@ class TieredRedisCache {
       this.memoryStore.delete(key);
     }
 
-    if (this.isRemoteConfigured) {
+    if (this.isRemoteAvailable) {
       try {
         const res = await fetchWithTimeout(
           `${this.restUrl}/get/${encodeURIComponent(key)}`,
@@ -111,6 +141,7 @@ class TieredRedisCache {
           'Upstash Redis GET'
         );
         if (res.ok) {
+          this.recordRemoteSuccess();
           const body = (await res.json()) as { result?: string | null };
           if (body.result !== null && body.result !== undefined) {
             const parsed = JSON.parse(body.result) as T;
@@ -122,9 +153,11 @@ class TieredRedisCache {
             this.hits++;
             return { value: parsed, source: 'redis-cache' };
           }
+        } else {
+          this.recordRemoteFailure();
         }
       } catch (err) {
-        this.remoteErrors++;
+        this.recordRemoteFailure();
         logServerWarn('redisCache', 'Upstash Redis GET failed; falling back to local store', err);
       }
     }
@@ -149,9 +182,19 @@ class TieredRedisCache {
     });
     this.writes++;
 
-    if (this.isRemoteConfigured) {
+    if (this.isRemoteAvailable) {
+      let serialized = '';
       try {
-        await fetchWithTimeout(
+        serialized = JSON.stringify(value);
+      } catch {
+        return;
+      }
+      if (serialized.length > MAX_REMOTE_VALUE_BYTES) {
+        logServerWarn('redisCache', `Skipping remote SETEX for oversized key ${key} (${serialized.length} bytes); retained in L1`);
+        return;
+      }
+      try {
+        const res = await fetchWithTimeout(
           `${this.restUrl}/setex/${encodeURIComponent(key)}/${safeTtl}`,
           {
             method: 'POST',
@@ -159,13 +202,15 @@ class TieredRedisCache {
               Authorization: `Bearer ${this.restToken}`,
               'Content-Type': 'application/json',
             },
-            body: JSON.stringify(value),
+            body: serialized,
           },
           2500,
           'Upstash Redis SETEX'
         );
+        if (res.ok) this.recordRemoteSuccess();
+        else this.recordRemoteFailure();
       } catch (err) {
-        this.remoteErrors++;
+        this.recordRemoteFailure();
         logServerWarn('redisCache', 'Upstash Redis SETEX failed; local L1 cache retained', err);
       }
     }
@@ -175,9 +220,9 @@ class TieredRedisCache {
     if (this.memoryStore.delete(key)) {
       this.invalidations++;
     }
-    if (this.isRemoteConfigured) {
+    if (this.isRemoteAvailable) {
       try {
-        await fetchWithTimeout(
+        const res = await fetchWithTimeout(
           `${this.restUrl}/del/${encodeURIComponent(key)}`,
           {
             method: 'POST',
@@ -186,8 +231,10 @@ class TieredRedisCache {
           2500,
           'Upstash Redis DEL'
         );
+        if (res.ok) this.recordRemoteSuccess();
+        else this.recordRemoteFailure();
       } catch (err) {
-        this.remoteErrors++;
+        this.recordRemoteFailure();
         logServerWarn('redisCache', 'Upstash Redis DEL failed', err);
       }
     }
@@ -201,9 +248,9 @@ class TieredRedisCache {
         this.invalidations++;
       }
     }
-    if (this.isRemoteConfigured) {
+    if (this.isRemoteAvailable) {
       try {
-        await fetchWithTimeout(
+        const res = await fetchWithTimeout(
           `${this.restUrl}/pipeline`,
           {
             method: 'POST',
@@ -216,8 +263,10 @@ class TieredRedisCache {
           2500,
           'Upstash Redis DEL_MANY'
         );
+        if (res.ok) this.recordRemoteSuccess();
+        else this.recordRemoteFailure();
       } catch (err) {
-        this.remoteErrors++;
+        this.recordRemoteFailure();
         logServerWarn('redisCache', 'Upstash Redis DEL_MANY failed', err);
       }
     }
@@ -232,7 +281,7 @@ class TieredRedisCache {
       }
     }
 
-    if (this.isRemoteConfigured && prefix.length > 0) {
+    if (this.isRemoteAvailable && prefix.length > 0) {
       try {
         let cursor = '0';
         const remoteKeys: string[] = [];
@@ -250,7 +299,11 @@ class TieredRedisCache {
             2200,
             'Upstash Redis SCAN'
           );
-          if (!res.ok) break;
+          if (!res.ok) {
+            this.recordRemoteFailure();
+            break;
+          }
+          this.recordRemoteSuccess();
           const rows = (await res.json()) as Array<{ result?: [string, string[]] }>;
           const scanResult = rows?.[0]?.result;
           if (!Array.isArray(scanResult) || scanResult.length < 2) break;
@@ -268,7 +321,7 @@ class TieredRedisCache {
           removed += remoteKeys.length;
         }
       } catch (err) {
-        this.remoteErrors++;
+        this.recordRemoteFailure();
         logServerWarn('redisCache', 'Upstash Redis prefix invalidation failed', err);
       }
     }
@@ -360,7 +413,7 @@ class TieredRedisCache {
     const safeWindow = Math.max(1, Math.floor(windowSeconds));
     const now = Date.now();
 
-    if (this.isRemoteConfigured) {
+    if (this.isRemoteAvailable) {
       try {
         const res = await fetchWithTimeout(
           `${this.restUrl}/pipeline`,
@@ -381,6 +434,7 @@ class TieredRedisCache {
         );
 
         if (res.ok) {
+          this.recordRemoteSuccess();
           const rows = (await res.json()) as Array<{ result?: number }>;
           const count = Number(rows?.[0]?.result ?? 1);
           const ttl = Number(rows?.[2]?.result ?? safeWindow);
@@ -389,8 +443,9 @@ class TieredRedisCache {
             resetInSeconds: ttl > 0 ? ttl : safeWindow,
           };
         }
+        this.recordRemoteFailure();
       } catch (err) {
-        this.remoteErrors++;
+        this.recordRemoteFailure();
         logServerWarn('redisCache', 'Upstash Redis rate-limit pipeline failed; using local bucket', err);
       }
     }
@@ -432,6 +487,7 @@ class TieredRedisCache {
       staleServes: this.staleServes,
       remoteErrors: this.remoteErrors,
       remoteConfigured: this.isRemoteConfigured,
+      remoteHealthy: this.isRemoteConfigured ? this.remoteBackoffUntil <= Date.now() : false,
       activeKeys: this.memoryStore.size,
       hitRate: total > 0 ? Number(((this.hits / total) * 100).toFixed(2)) : 0,
     };

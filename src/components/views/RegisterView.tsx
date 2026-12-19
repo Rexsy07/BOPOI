@@ -119,13 +119,22 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
 
     setUsernameStatus('checking');
     let cancelled = false;
+    let activeController: AbortController | null = null;
 
     const timer = setTimeout(async () => {
+      const controller = new AbortController();
+      activeController = controller;
+      let timedOut = false;
+      const fetchTimeout = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, 4000);
       try {
         const res = await fetch(
           `/api/auth/check-username?username=${encodeURIComponent(clean)}`,
-          { method: 'GET', cache: 'no-store' }
+          { method: 'GET', cache: 'no-store', signal: controller.signal }
         );
+        clearTimeout(fetchTimeout);
         if (cancelled) return;
         if (res.ok) {
           const json = (await res.json()) as {
@@ -148,6 +157,13 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
           return;
         }
       } catch (err) {
+        clearTimeout(fetchTimeout);
+        if (cancelled) return;
+        if (timedOut) {
+          logClientWarn('register_username_check_timeout', err);
+          setUsernameStatus('unknown');
+          return;
+        }
         logClientWarn('register_username_check_api', err);
       }
 
@@ -191,6 +207,9 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      if (activeController) {
+        activeController.abort();
+      }
     };
   }, [username, accounts]);
 
@@ -242,38 +261,48 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
     const cleanName = displayName.trim();
     const cleanUser = username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
     if (!cleanName || !cleanUser) {
-      showToast('Please provide your display name and username.', 'error');
+      const msg = 'Please provide your display name and username.';
+      setSignupError(msg);
+      showToast(msg, 'error');
       return;
     }
     if (cleanUser.length < 3) {
-      showToast('Username must be at least 3 characters.', 'error');
+      const msg = 'Username must be at least 3 characters.';
+      setSignupError(msg);
+      showToast(msg, 'error');
       return;
     }
     if (usernameStatus === 'taken') {
-      showToast(`@${cleanUser} is already taken. Please pick another username.`, 'error');
-      return;
-    }
-    if (usernameStatus === 'checking') {
-      showToast('Checking username availability, please wait a moment...', 'info');
+      const msg = `@${cleanUser} is already taken. Please pick another username.`;
+      setSignupError(msg);
+      showToast(msg, 'error');
       return;
     }
     if (!campus.trim()) {
-      showToast('Please tap to select your university.', 'error');
+      const msg = 'Please tap to select your university.';
+      setSignupError(msg);
+      showToast(msg, 'error');
       setShowCampusPickerPage(true);
       return;
     }
     if (!password || password.length < 8) {
-      showToast('Password must be at least 8 characters long.', 'error');
+      const msg = 'Password must be at least 8 characters long.';
+      setSignupError(msg);
+      showToast(msg, 'error');
       return;
     }
     if (!agreeTerms) {
-      showToast('Please accept the Terms & Privacy Guidelines.', 'error');
+      const msg = 'Please accept the Terms & Privacy Guidelines.';
+      setSignupError(msg);
+      showToast(msg, 'error');
       return;
     }
 
     const optionalEmail = showOptionalEmail ? email.trim() : '';
     if (optionalEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(optionalEmail)) {
-      showToast('Please enter a valid email address or remove optional email.', 'error');
+      const msg = 'Please enter a valid email address or remove optional email.';
+      setSignupError(msg);
+      showToast(msg, 'error');
       return;
     }
 
@@ -319,6 +348,22 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
         );
         setAuthMode('login');
         showToast('Check your email to confirm your account before logging in.', 'info');
+        return;
+      }
+
+      if (res.accountCreated) {
+        signupLockRef.current = false;
+        setLoading(false);
+        setSignupStage('idle');
+        setLoginIdentifier(cleanUser);
+        setLoginPassword('');
+        setLoginError(null);
+        const notice =
+          res.error ||
+          `Your account @${cleanUser} was created! Please log in below with your password.`;
+        setLoginNotice(notice);
+        setAuthMode('login');
+        showToast(notice, 'info');
         return;
       }
 
@@ -378,9 +423,17 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loginLockRef.current || loginStage !== 'idle') return;
-    loginLockRef.current = true;
     setLoginError(null);
     setLoginNotice(null);
+    if (!loginIdentifier.trim()) {
+      setLoginError('Please enter your username or recovery email.');
+      return;
+    }
+    if (!loginPassword) {
+      setLoginError('Please enter your password.');
+      return;
+    }
+    loginLockRef.current = true;
     setLoginStage('verifying');
 
     try {
@@ -609,6 +662,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
             onClick={() => {
               setAuthMode('signup');
               setLoginError(null);
+              setSignupError(null);
             }}
             className={`min-h-[44px] py-2.5 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
               authMode === 'signup'
@@ -624,6 +678,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
             onClick={() => {
               setAuthMode('login');
               setLoginError(null);
+              setSignupError(null);
             }}
             className={`min-h-[44px] py-2.5 px-3 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
               authMode === 'login'
@@ -648,7 +703,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
             </div>
 
             {/* Sign Up Form */}
-            <form onSubmit={handleSignUpSubmit} className="space-y-4">
+            <form onSubmit={handleSignUpSubmit} noValidate className="space-y-4">
               {/* Redesigned Interactive 3D Campus Character & Identity Studio */}
               <div className="bg-gradient-to-b from-[#191525] via-[#221B38] to-[#191525] text-white border border-purple-500/30 rounded-3xl p-4 sm:p-5 space-y-4 shadow-lg">
                 {/* Top Stage */}
@@ -763,8 +818,12 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
                 <input
                   type="text"
                   maxLength={30}
+                  autoComplete="nickname"
                   value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
+                  onChange={(e) => {
+                    setDisplayName(e.target.value);
+                    if (signupError) setSignupError(null);
+                  }}
                   placeholder="Enter your display name"
                   className="w-full px-4 py-3 rounded-xl border border-[#EAE6F0] dark:border-[#262036] text-base sm:text-sm text-[#191525] dark:text-[#F4F2FA] placeholder:text-[#706B7D] dark:placeholder:text-[#9E97B3] focus:outline-none focus:border-[#5420F5] focus:ring-2 focus:ring-[#5420F5]/10 transition-all bg-[#FAF9FC] dark:bg-[#171322]"
                   required
@@ -806,10 +865,15 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
                 <div className="relative">
                   <input
                     type="text"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     value={username}
-                    onChange={(e) =>
-                      setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))
-                    }
+                    onChange={(e) => {
+                      setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''));
+                      if (signupError) setSignupError(null);
+                    }}
                     placeholder="your_username"
                     className={`w-full pl-4 pr-10 py-3 rounded-xl border text-base sm:text-sm text-[#191525] dark:text-[#F4F2FA] placeholder:text-[#706B7D] dark:placeholder:text-[#9E97B3] focus:outline-none transition-all bg-[#FAF9FC] dark:bg-[#171322] ${
                       usernameStatus === 'available'
@@ -958,8 +1022,15 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
                   </div>
                   <input
                     type="email"
+                    autoComplete="email"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      if (signupError) setSignupError(null);
+                    }}
                     placeholder="Optional — leave blank to sign up with username only"
                     className="w-full px-3.5 py-2.5 rounded-xl border border-[#EAE6F0] dark:border-[#262036] text-base sm:text-sm text-[#191525] dark:text-[#F4F2FA] placeholder:text-[#706B7D] dark:placeholder:text-[#9E97B3] focus:outline-none focus:border-[#5420F5] focus:ring-2 focus:ring-[#5420F5]/10 transition-all bg-white dark:bg-[#0E0C14]"
                   />
@@ -992,8 +1063,12 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
                 <div className="relative">
                   <input
                     type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (signupError) setSignupError(null);
+                    }}
                     placeholder="At least 8 characters"
                     minLength={8}
                     className="w-full pl-4 pr-11 py-3 rounded-xl border border-[#EAE6F0] dark:border-[#262036] text-base sm:text-sm text-[#191525] dark:text-[#F4F2FA] placeholder:text-[#706B7D] dark:placeholder:text-[#9E97B3] focus:outline-none focus:border-[#5420F5] focus:ring-2 focus:ring-[#5420F5]/10 transition-all bg-[#FAF9FC] dark:bg-[#171322]"
@@ -1142,13 +1217,17 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
               </p>
             </div>
 
-            <form onSubmit={handleLoginSubmit} className="space-y-3.5">
+            <form onSubmit={handleLoginSubmit} noValidate className="space-y-3.5">
               <div>
                 <label className="block text-xs font-bold text-[#191525] dark:text-[#F4F2FA] mb-1">
                   Username
                 </label>
                 <input
                   type="text"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   disabled={loginStage !== 'idle'}
                   value={loginIdentifier}
                   onChange={(e) => {
@@ -1168,6 +1247,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
                 <div className="relative">
                   <input
                     type={showLoginPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
                     disabled={loginStage !== 'idle'}
                     value={loginPassword}
                     onChange={(e) => {

@@ -88,6 +88,22 @@ function createEphemeralAuthClient() {
   });
 }
 
+async function signInWithSingleRetry(
+  authClient: NonNullable<ReturnType<typeof createEphemeralAuthClient>>,
+  email: string,
+  password: string
+) {
+  let res = await authClient.auth.signInWithPassword({ email, password });
+  const msg = String(res.error?.message || '').toLowerCase();
+  const isWrongCreds =
+    msg.includes('invalid login credentials') || msg.includes('invalid email or password');
+  if (res.error && !isWrongCreds && isBackendConnectivityError(res.error)) {
+    await new Promise((r) => setTimeout(r, 350));
+    res = await authClient.auth.signInWithPassword({ email, password });
+  }
+  return res;
+}
+
 function sanitizeAvatarValue(rawAvatar: unknown): string {
   if (typeof rawAvatar !== 'string') return DEFAULT_AVATAR;
   const trimmed = rawAvatar.trim();
@@ -253,6 +269,7 @@ export async function handleLogin(req: ApiRequest, res: ApiResponse) {
   try {
     let targetEmail = identifier.includes('@') ? identifier : '';
     let resolvedFromCacheOrProfile = Boolean(targetEmail);
+    let resolvedFromEmailCache = false;
     let preloadedProfile: any = null;
 
     if (!targetEmail) {
@@ -261,6 +278,7 @@ export async function handleLogin(req: ApiRequest, res: ApiResponse) {
       if (cachedEmail && cachedEmail.includes('@')) {
         targetEmail = cachedEmail.trim().toLowerCase();
         resolvedFromCacheOrProfile = true;
+        resolvedFromEmailCache = true;
       } else {
         try {
           const rpcRes = await sb.rpc('resolve_login_email', { p_username: identifier });
@@ -328,10 +346,37 @@ export async function handleLogin(req: ApiRequest, res: ApiResponse) {
       targetEmail = `${identifier}@anon.bopoi.app`;
     }
 
-    let signInRes = await authClient.auth.signInWithPassword({
-      email: targetEmail,
-      password,
-    });
+    let signInRes = await signInWithSingleRetry(authClient, targetEmail, password);
+
+    // If cached email mapping went stale (e.g. user updated recovery email), clear & re-resolve once
+    if (
+      resolvedFromEmailCache &&
+      (signInRes.error || !signInRes.data?.user || !signInRes.data?.session) &&
+      String(signInRes.error?.message || '').toLowerCase().includes('invalid login credentials')
+    ) {
+      await redisCache.del(getLoginEmailMapKey(identifier));
+      if (USERNAME_REGEX.test(identifier)) {
+        const { data: freshRows } = await sb
+          .from('profiles')
+          .select('email')
+          .ilike('username', identifier)
+          .limit(1);
+        const freshEmail = Array.isArray(freshRows) && freshRows[0]?.email
+          ? String(freshRows[0].email).trim().toLowerCase()
+          : '';
+        if (freshEmail && freshEmail.includes('@') && freshEmail !== targetEmail) {
+          targetEmail = freshEmail;
+          signInRes = await signInWithSingleRetry(authClient, targetEmail, password);
+          if (!signInRes.error && signInRes.data?.user && signInRes.data?.session) {
+            await redisCache.setex(
+              getLoginEmailMapKey(identifier),
+              REDIS_TTL.LOGIN_EMAIL_MAP_SECONDS,
+              targetEmail
+            );
+          }
+        }
+      }
+    }
 
     if (
       (signInRes.error || !signInRes.data?.user || !signInRes.data?.session) &&
@@ -341,10 +386,7 @@ export async function handleLogin(req: ApiRequest, res: ApiResponse) {
       String(signInRes.error?.message || '').toLowerCase().includes('invalid login credentials')
     ) {
       const legacyEmail = `${identifier}@bopoi.edu.ng`;
-      const legacyRes = await authClient.auth.signInWithPassword({
-        email: legacyEmail,
-        password,
-      });
+      const legacyRes = await signInWithSingleRetry(authClient, legacyEmail, password);
       if (!legacyRes.error && legacyRes.data?.user && legacyRes.data?.session) {
         signInRes = legacyRes;
         targetEmail = legacyEmail;
@@ -635,7 +677,8 @@ export async function handleAnonymousSignup(req: ApiRequest, res: ApiResponse) {
       });
     }
 
-    // Warm Redis auth caches & invalidate public profiles list
+    // Warm Redis auth caches without wiping PUBLIC_PROFILES on every signup
+    // (avoids thundering-herd Postgres profile reloads during launch spikes).
     await Promise.all([
       redisCache.setex(
         getUsernameAvailabilityKey(rawUsername),
@@ -647,13 +690,42 @@ export async function handleAnonymousSignup(req: ApiRequest, res: ApiResponse) {
         REDIS_TTL.LOGIN_EMAIL_MAP_SECONDS,
         syntheticEmail
       ),
-      redisCache.delMany([CACHE_KEYS.PUBLIC_PROFILES]),
     ]);
+
+    // Issue session right on the server so signup completes in 1 round-trip
+    // (avoids stranded accounts where createUser succeeded but client signIn dropped).
+    let issuedSession: {
+      access_token: string;
+      refresh_token: string;
+      expires_at?: number;
+      expires_in?: number;
+      token_type?: string;
+    } | null = null;
+    try {
+      const authClient = createEphemeralAuthClient();
+      if (authClient) {
+        const signInRes = await signInWithSingleRetry(authClient, syntheticEmail, password);
+        if (!signInRes.error && signInRes.data?.session?.access_token && signInRes.data?.session?.refresh_token) {
+          issuedSession = {
+            access_token: signInRes.data.session.access_token,
+            refresh_token: signInRes.data.session.refresh_token,
+            expires_at: signInRes.data.session.expires_at,
+            expires_in: signInRes.data.session.expires_in,
+            token_type: signInRes.data.session.token_type,
+          };
+        }
+      }
+    } catch (signInErr) {
+      logServerWarn('auth:signup', 'Server post-signup signIn skipped; client will complete session', signInErr, {
+        userId,
+      });
+    }
 
     res.status(201).json({
       ok: true,
       userId,
       authEmail: syntheticEmail,
+      ...(issuedSession ? { session: issuedSession, user: created.user } : {}),
     });
   } catch (err) {
     logServerError('auth:signup', 'Unhandled error during email-free signup', err);

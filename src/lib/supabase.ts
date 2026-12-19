@@ -860,45 +860,56 @@ export async function fetchSupabaseSocialPosts(
       .filter((r: any) => r.type === 'poll' && r.id)
       .map((r: any) => String(r.id));
 
+    const safeEmpty = { data: [] as any[], error: null };
     const [userInteractions, allPollVotesRes] = await Promise.all([
       validUuid && loadedPostIds.length > 0
         ? Promise.all([
-            sb
-              .from('post_likes')
-              .select('post_id')
-              .eq('user_id', effectiveUserId)
-              .in('post_id', loadedPostIds)
-              .limit(500),
-            sb
-              .from('post_bookmarks')
-              .select('post_id')
-              .eq('user_id', effectiveUserId)
-              .in('post_id', loadedPostIds)
-              .limit(500),
+            Promise.resolve(
+              sb
+                .from('post_likes')
+                .select('post_id')
+                .eq('user_id', effectiveUserId)
+                .in('post_id', loadedPostIds)
+                .limit(500)
+            ).catch(() => safeEmpty),
+            Promise.resolve(
+              sb
+                .from('post_bookmarks')
+                .select('post_id')
+                .eq('user_id', effectiveUserId)
+                .in('post_id', loadedPostIds)
+                .limit(500)
+            ).catch(() => safeEmpty),
             loadedCommentIds.length > 0
-              ? sb
-                  .from('post_comment_likes')
-                  .select('comment_id')
-                  .eq('user_id', effectiveUserId)
-                  .in('comment_id', loadedCommentIds)
-                  .limit(500)
-              : Promise.resolve({ data: [] as any[], error: null }),
+              ? Promise.resolve(
+                  sb
+                    .from('post_comment_likes')
+                    .select('comment_id')
+                    .eq('user_id', effectiveUserId)
+                    .in('comment_id', loadedCommentIds)
+                    .limit(500)
+                ).catch(() => safeEmpty)
+              : Promise.resolve(safeEmpty),
             pollPostIds.length > 0
-              ? sb
-                  .from('poll_votes')
-                  .select('post_id, option_id')
-                  .eq('user_id', effectiveUserId)
-                  .in('post_id', pollPostIds)
-                  .limit(300)
-              : Promise.resolve({ data: [] as any[], error: null }),
+              ? Promise.resolve(
+                  sb
+                    .from('poll_votes')
+                    .select('post_id, option_id')
+                    .eq('user_id', effectiveUserId)
+                    .in('post_id', pollPostIds)
+                    .limit(300)
+                ).catch(() => safeEmpty)
+              : Promise.resolve(safeEmpty),
           ])
         : Promise.resolve(null),
       !cachedFeed?.pollCountsByPost && pollPostIds.length > 0
-        ? sb
-            .from('poll_votes')
-            .select('post_id, option_id, user_id')
-            .in('post_id', pollPostIds)
-            .limit(500)
+        ? Promise.resolve(
+            sb
+              .from('poll_votes')
+              .select('post_id, option_id, user_id')
+              .in('post_id', pollPostIds)
+              .limit(500)
+          ).catch(() => ({ data: null, error: null } as any))
         : Promise.resolve({ data: null, error: null } as any),
     ]);
 
@@ -1574,7 +1585,7 @@ export async function fetchSupabaseRooms(currentUserId?: string): Promise<Commun
     let likedRoomMsgIds = new Set<string>();
     const validUuid = currentUserId && /^[0-9a-f-]{36}$/i.test(currentUserId);
     if (validUuid) {
-      const [membersRes, msgLikesRes] = await Promise.all([
+      const [membersRes, msgLikesRes] = await Promise.allSettled([
         sb
           .from('room_memberships')
           .select('room_id')
@@ -1586,8 +1597,12 @@ export async function fetchSupabaseRooms(currentUserId?: string): Promise<Commun
           .eq('user_id', currentUserId)
           .limit(500),
       ]);
-      membersRes.data?.forEach((r: any) => joinedRoomIds.add(r.room_id));
-      msgLikesRes.data?.forEach((r: any) => likedRoomMsgIds.add(r.message_id));
+      if (membersRes.status === 'fulfilled') {
+        membersRes.value.data?.forEach((r: any) => joinedRoomIds.add(r.room_id));
+      }
+      if (msgLikesRes.status === 'fulfilled') {
+        msgLikesRes.value.data?.forEach((r: any) => likedRoomMsgIds.add(r.message_id));
+      }
     }
 
     const nowMs = Date.now();
@@ -2135,14 +2150,21 @@ export async function fetchSupabaseProfiles(
     });
 
     // Reuse cached public follow edges from Upstash Redis when available
-    const followRows = Array.isArray(cachedProfilesRes?.follows)
+    let followRows: any[] | null = Array.isArray(cachedProfilesRes?.follows)
       ? cachedProfilesRes.follows
-      : (
-          await supabase
-            .from('user_follows')
-            .select('follower_id, following_id, created_at')
-            .limit(600)
-        ).data;
+      : null;
+    if (!followRows) {
+      try {
+        const res = await supabase
+          .from('user_follows')
+          .select('follower_id, following_id, created_at')
+          .limit(600);
+        followRows = Array.isArray(res.data) ? res.data : null;
+      } catch (followErr) {
+        logSupabaseWarn('fetch_user_follows_fallback', followErr);
+        followRows = null;
+      }
+    }
 
     const tombstones = getLocalUnfollowTombstones();
     const localEdges = getLocalFollowEdges();

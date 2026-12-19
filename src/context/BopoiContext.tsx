@@ -77,7 +77,6 @@ import {
   fetchSupabaseProfiles,
   fetchSupabaseNotifications,
   fetchSupabaseAdminData,
-  subscribeToSupabaseRealtime,
   getAdminUserOverrides,
   saveAdminUserOverride,
   getAdminCreatedUsers,
@@ -501,6 +500,7 @@ interface BopoiContextType {
     success: boolean;
     error?: string;
     requiresEmailConfirmation?: boolean;
+    accountCreated?: boolean;
     user?: UserProfile;
     commit?: () => void;
   }>;
@@ -1632,9 +1632,17 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [user.id, user.username, isAuthenticated, askingRecipient?.username, accounts]);
 
-  // Dedicated Instant Realtime Stream for Inbox Messages, 1-on-1 DMs, Story Answers, Notifications, Room Chat & Post Comments
+  // Single Live Realtime Stream (authenticated users only, paused on auth screen so Supabase keeps full headroom)
+  const shouldOpenRealtimeStream = Boolean(
+    isSupabaseConfigured &&
+      isAuthenticated &&
+      user.id &&
+      user.username &&
+      user.username !== 'student' &&
+      activeView !== 'register'
+  );
   useEffect(() => {
-    if (!isSupabaseConfigured) return;
+    if (!shouldOpenRealtimeStream) return;
 
     const authUid =
       isAuthenticated && user.id && user.username && user.username !== 'student'
@@ -2036,10 +2044,17 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         },
         onReconnected: () => {
           const now = Date.now();
-          if (now - lastStreamReconnectSyncRef.current < 30000) return;
+          if (now - lastStreamReconnectSyncRef.current < 120000) return;
           lastStreamReconnectSyncRef.current = now;
+          const view = activeViewRef.current;
+          const scopeKey =
+            view === 'rooms' || view === 'room-detail'
+              ? 'rooms'
+              : view === 'inbox' || view === 'message-detail'
+              ? 'messages'
+              : 'socialPosts';
           queryClient.invalidateQueries({
-            queryKey: ['bopoi'],
+            queryKey: ['bopoi', scopeKey],
             stale: true,
             refetchType: 'active',
           });
@@ -2047,143 +2062,28 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
       { authUserId: authUid }
     );
-  }, [user.id, isAuthenticated, queryClient]);
+  }, [shouldOpenRealtimeStream, user.id, isAuthenticated, queryClient]);
 
-  // Subscribe to Supabase Postgres Realtime Changes across all 27 tables with 150ms burst coalescing
+  // Calm wake-sync scoped strictly to the active view (prevents 200-tab refetch storms on tab switch/reconnect)
   useEffect(() => {
     if (!isSupabaseConfigured) return;
-    const pendingGroups = new Set<string>();
-    let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const flushInvalidations = () => {
-      coalesceTimer = null;
-      const groups = Array.from(pendingGroups);
-      pendingGroups.clear();
-
-      if (groups.includes('socialPosts')) {
-        queryClient.invalidateQueries({ queryKey: ['bopoi', 'socialPosts'] });
-      }
-      if (groups.includes('rooms')) {
-        queryClient.invalidateQueries({ queryKey: ['bopoi', 'rooms'] });
-      }
-      if (groups.includes('messages')) {
-        queryClient.invalidateQueries({ queryKey: ['bopoi', 'messages'] });
-      }
-      if (groups.includes('answers')) {
-        queryClient.invalidateQueries({ queryKey: ['bopoi', 'answers'] });
-      }
-      if (groups.includes('notifications') && user.id) {
-        queryClient.invalidateQueries({ queryKey: ['bopoi', 'notifications'] });
-      }
-      if (groups.includes('profiles')) {
-        queryClient.invalidateQueries({ queryKey: ['bopoi', 'profiles'] });
-      }
-      if (groups.includes('adminData')) {
-        syncAdminTablesFromSupabase();
-      }
-      if (groups.includes('safety') && supabase && user.id) {
-        supabase
-          .from('user_safety_settings')
-          .select(USER_SAFETY_COLUMNS)
-          .eq('user_id', user.id)
-          .limit(1)
-          .then(
-            ({ data: safetyRows, error }) => {
-              if (error) {
-                logSupabaseWarn('realtime_safety_refresh', error);
-                return;
-              }
-              const safetyRow = Array.isArray(safetyRows) ? safetyRows[0] : null;
-              if (safetyRow) {
-                setSafetySettings({
-                  hiddenWords: Array.isArray(safetyRow.hidden_words) ? safetyRow.hidden_words : [],
-                  blockedSenders: Array.isArray(safetyRow.blocked_senders)
-                    ? safetyRow.blocked_senders
-                    : [],
-                  allowPublicSharing: safetyRow.allow_public_sharing ?? true,
-                });
-              }
-            },
-            (err) => logSupabaseWarn('realtime_safety_refresh_reject', err)
-          );
-      }
-    };
-
-    const scheduleGroupFlush = (group: string) => {
-      pendingGroups.add(group);
-      if (!coalesceTimer) {
-        coalesceTimer = setTimeout(flushInvalidations, 150);
-      }
-    };
-
-    let lastGlobalReconnectSync = 0;
-    const unsubscribe = subscribeToSupabaseRealtime(
-      user.id || undefined,
-      (table) => {
-        if (
-          table === 'social_posts' ||
-          table === 'poll_options' ||
-          table === 'poll_votes' ||
-          table === 'post_likes' ||
-          table === 'post_bookmarks' ||
-          table === 'post_comments' ||
-          table === 'post_comment_likes'
-        ) {
-          scheduleGroupFlush('socialPosts');
-        } else if (
-          table === 'community_rooms' ||
-          table === 'room_memberships' ||
-          table === 'room_assigned_personas' ||
-          table === 'room_messages' ||
-          table === 'room_message_likes' ||
-          table === 'room_message_reactions' ||
-          table === 'room_presence'
-        ) {
-          scheduleGroupFlush('rooms');
-        } else if (
-          table === 'anonymous_messages' ||
-          table === 'message_comments' ||
-          table === 'moderation_reports'
-        ) {
-          scheduleGroupFlush('messages');
-          scheduleGroupFlush('adminData');
-        } else if (table === 'message_answers' || table === 'message_answer_likes') {
-          scheduleGroupFlush('answers');
-        } else if (table === 'notifications' && user.id) {
-          scheduleGroupFlush('notifications');
-        } else if (table === 'profiles' || table === 'user_follows') {
-          scheduleGroupFlush('profiles');
-        } else if (
-          table === 'campus_announcements' ||
-          table === 'admin_audit_logs' ||
-          table === 'platform_settings'
-        ) {
-          scheduleGroupFlush('adminData');
-        } else if (table === 'user_safety_settings' && supabase && user.id) {
-          scheduleGroupFlush('safety');
-        }
-      },
-      () => {
-        const now = Date.now();
-        if (now - lastGlobalReconnectSync < 30000) return;
-        lastGlobalReconnectSync = now;
-        queryClient.invalidateQueries({
-          queryKey: ['bopoi'],
-          stale: true,
-          refetchType: 'active',
-        });
-      }
-    );
-
-    // Silent background catch-up when returning to the tab, focusing window, or restoring connection
     let lastWakeSync = 0;
     const handleWakeSync = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const view = activeViewRef.current;
+      if (view === 'register') return;
       const now = Date.now();
-      if (now - lastWakeSync < 45000) return;
+      if (now - lastWakeSync < 120000) return;
       lastWakeSync = now;
+      const scopeKey =
+        view === 'rooms' || view === 'room-detail'
+          ? 'rooms'
+          : view === 'inbox' || view === 'message-detail'
+          ? 'messages'
+          : 'socialPosts';
       queryClient.invalidateQueries({
-        queryKey: ['bopoi'],
+        queryKey: ['bopoi', scopeKey],
         stale: true,
         refetchType: 'active',
       });
@@ -2192,12 +2092,10 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     document.addEventListener('visibilitychange', handleWakeSync);
 
     return () => {
-      if (coalesceTimer) clearTimeout(coalesceTimer);
       window.removeEventListener('online', handleWakeSync);
       document.removeEventListener('visibilitychange', handleWakeSync);
-      unsubscribe();
     };
-  }, [user.id, isAuthenticated, queryClient]);
+  }, [queryClient]);
 
   // Live Room Presence Heartbeat + Exit Cleanup + Stale Presence Pruner
   useEffect(() => {
@@ -2286,7 +2184,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     sendHeartbeat();
-    const hbInterval = window.setInterval(sendHeartbeat, 45000);
+    const hbInterval = window.setInterval(sendHeartbeat, 90000);
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         sendHeartbeat();
@@ -2781,13 +2679,13 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const isAuthScreen =
     activeView === 'register' || (activeView === 'profile' && !isAuthenticated);
 
-  // TanStack Query real-time synchronization (calm intervals; Realtime pushes live updates, paused on auth screens so login/signup get full DB headroom)
+  // TanStack Query real-time synchronization (calm intervals backed by Redis cache + single Realtime stream; paused on auth screens)
   const { data: queriedPosts } = useQuery({
     queryKey: ['bopoi', 'socialPosts', user.id],
     queryFn: () => fetchSyncedSocialPosts(user.id || undefined),
     enabled: !isAuthScreen,
-    staleTime: 60000,
-    refetchInterval: 180000,
+    staleTime: 120000,
+    refetchInterval: 300000,
     refetchIntervalInBackground: false,
   });
 
@@ -2795,9 +2693,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     queryKey: ['bopoi', 'rooms', user.id],
     queryFn: () => fetchSyncedRooms(user.id || undefined),
     enabled: !isAuthScreen,
-    staleTime: 45000,
+    staleTime: 90000,
     refetchInterval:
-      activeView === 'rooms' || activeView === 'room-detail' ? 45000 : 180000,
+      activeView === 'rooms' || activeView === 'room-detail' ? 120000 : 300000,
     refetchIntervalInBackground: false,
   });
 
@@ -2807,9 +2705,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     enabled:
       !isAuthScreen &&
       (isAuthenticated || activeView === 'inbox' || activeView === 'message-detail'),
-    staleTime: 45000,
+    staleTime: 60000,
     refetchInterval:
-      activeView === 'inbox' || activeView === 'message-detail' ? 45000 : 180000,
+      activeView === 'inbox' || activeView === 'message-detail' ? 90000 : 300000,
     refetchIntervalInBackground: false,
   });
 
@@ -2828,8 +2726,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     queryKey: ['bopoi', 'answers'],
     queryFn: () => fetchSyncedAnswers(),
     enabled: !isAuthScreen,
-    staleTime: 60000,
-    refetchInterval: 180000,
+    staleTime: 120000,
+    refetchInterval: 300000,
     refetchIntervalInBackground: false,
   });
 
@@ -2844,8 +2742,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         user.username &&
         user.username !== 'student'
     ),
-    staleTime: 45000,
-    refetchInterval: 120000,
+    staleTime: 90000,
+    refetchInterval: 300000,
     refetchIntervalInBackground: false,
   });
 
@@ -2856,8 +2754,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return true;
     },
     enabled: !isAuthScreen,
-    staleTime: 90000,
-    refetchInterval: activeView === 'admin' ? 90000 : 300000,
+    staleTime: activeView === 'admin' && isAdminUnlocked ? 60000 : 300000,
+    refetchInterval: activeView === 'admin' && isAdminUnlocked ? 120000 : 600000,
     refetchIntervalInBackground: false,
   });
 
@@ -2869,8 +2767,8 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         user.username && user.username !== 'student' ? user.username : undefined
       ),
     enabled: !isAuthScreen,
-    staleTime: 90000,
-    refetchInterval: 300000,
+    staleTime: 180000,
+    refetchInterval: 600000,
     refetchIntervalInBackground: false,
   });
 
@@ -4600,6 +4498,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 access_token: payload.session.access_token,
                 refresh_token: payload.session.refresh_token,
               });
+              if (setRes.error) {
+                logSupabaseWarn('server_login_set_session', setRes.error);
+              }
               data = {
                 user: setRes.data?.user || payload.user,
                 session: setRes.data?.session || payload.session,
@@ -4946,6 +4847,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     success: boolean;
     error?: string;
     requiresEmailConfirmation?: boolean;
+    accountCreated?: boolean;
     user?: UserProfile;
     commit?: () => void;
   }> => {
@@ -5089,16 +4991,40 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (json) {
               if (apiRes.ok && json?.ok && json?.authEmail) {
                 handledByServerSignup = true;
-                const signInRes = await withAuthTimeout(
-                  sb.auth.signInWithPassword({
-                    email: String(json.authEmail),
-                    password: params.password,
-                  }),
-                  15000,
-                  'Request timed out — please check your connection and try again.'
-                );
-                data = signInRes.data;
-                error = signInRes.error;
+                if (json?.session?.access_token && json?.session?.refresh_token) {
+                  const setRes = await sb.auth.setSession({
+                    access_token: String(json.session.access_token),
+                    refresh_token: String(json.session.refresh_token),
+                  });
+                  if (setRes.error) {
+                    logSupabaseWarn('server_signup_set_session', setRes.error);
+                  }
+                  data = {
+                    user: setRes.data?.user || json.user || { id: json.userId, email: json.authEmail },
+                    session: setRes.data?.session || json.session,
+                  };
+                  error = null;
+                } else {
+                  const signInRes = await withAuthTimeout(
+                    sb.auth.signInWithPassword({
+                      email: String(json.authEmail),
+                      password: params.password,
+                    }),
+                    15000,
+                    'Request timed out — please check your connection and try again.'
+                  );
+                  data = signInRes.data;
+                  error = signInRes.error;
+                  if (error || !data?.session) {
+                    pendingAuthTransitionRef.current = false;
+                    pendingAuthTransitionSinceRef.current = 0;
+                    return {
+                      success: false,
+                      accountCreated: true,
+                      error: `Your account @${cleanUsername} was created! Please log in below with your password.`,
+                    };
+                  }
+                }
               } else if (
                 json?.unreachable ||
                 (!json?.fallbackToClient && apiRes.status >= 400 && apiRes.status < 600)
