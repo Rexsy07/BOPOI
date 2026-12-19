@@ -118,7 +118,9 @@ import {
   markApiRouteUnavailable,
 } from '../lib/supabase.ts';
 import {
+  formatFriendlyAuthError,
   isMissingColumnError,
+  isSupabaseConnectivityError,
   logSupabaseWarn,
   SELF_PROFILE_COLUMNS,
   SELF_PROFILE_CORE_COLUMNS,
@@ -192,11 +194,11 @@ export interface ReportModalTarget {
 const bopoiQueryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 30000,
-      refetchInterval: 60000,
+      staleTime: 60000,
+      refetchInterval: 180000,
       refetchIntervalInBackground: false,
       refetchOnWindowFocus: false,
-      retry: 1,
+      retry: 0,
     },
   },
 });
@@ -1294,12 +1296,13 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const isAdminNow = isAdminUnlockedRef.current;
     const includeAdminTables = isAdminNow && activeViewRef.current === 'admin';
 
+    const hasUuid = Boolean(currentUser.id && /^[0-9a-f-]{36}$/i.test(currentUser.id));
     const [data, myReports] = await Promise.all([
       isSupabaseConfigured
         ? fetchSupabaseAdminData(isAdminNow, { includeAdminTables })
         : Promise.resolve(null),
-      !isAdminNow && (currentUser.id || (currentUser.username && currentUser.username !== 'student'))
-        ? fetchUserModerationReports(currentUser.id || undefined, currentUser.username || undefined)
+      !isAdminNow && hasUuid
+        ? fetchUserModerationReports(currentUser.id, currentUser.username || undefined)
         : Promise.resolve([]),
     ]);
 
@@ -2775,49 +2778,58 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => clearTimeout(timer);
   }, [rooms]);
 
-  // TanStack Query real-time synchronization (calm intervals; Realtime pushes live updates)
+  const isAuthScreen =
+    activeView === 'register' || (activeView === 'profile' && !isAuthenticated);
+
+  // TanStack Query real-time synchronization (calm intervals; Realtime pushes live updates, paused on auth screens so login/signup get full DB headroom)
   const { data: queriedPosts } = useQuery({
     queryKey: ['bopoi', 'socialPosts', user.id],
     queryFn: () => fetchSyncedSocialPosts(user.id || undefined),
-    staleTime: 30000,
-    refetchInterval: 60000,
+    enabled: !isAuthScreen,
+    staleTime: 60000,
+    refetchInterval: 180000,
     refetchIntervalInBackground: false,
   });
 
   const { data: queriedRooms } = useQuery({
     queryKey: ['bopoi', 'rooms', user.id],
     queryFn: () => fetchSyncedRooms(user.id || undefined),
-    staleTime: 20000,
+    enabled: !isAuthScreen,
+    staleTime: 45000,
     refetchInterval:
-      activeView === 'rooms' || activeView === 'room-detail' ? 25000 : 60000,
+      activeView === 'rooms' || activeView === 'room-detail' ? 45000 : 180000,
     refetchIntervalInBackground: false,
   });
 
   const { data: queriedMessages } = useQuery({
     queryKey: ['bopoi', 'messages', user.id],
     queryFn: () => fetchSyncedMessages(user.id || undefined),
-    staleTime: 20000,
+    enabled:
+      !isAuthScreen &&
+      (isAuthenticated || activeView === 'inbox' || activeView === 'message-detail'),
+    staleTime: 45000,
     refetchInterval:
-      activeView === 'inbox' || activeView === 'message-detail' ? 25000 : 60000,
+      activeView === 'inbox' || activeView === 'message-detail' ? 45000 : 180000,
     refetchIntervalInBackground: false,
   });
 
   // Silent background sync on view navigation only if cached view data is stale
   useEffect(() => {
-    if (!isSupabaseConfigured) return;
+    if (!isSupabaseConfigured || isAuthScreen) return;
     if (activeView === 'inbox' || activeView === 'message-detail') {
       queryClient.invalidateQueries({ queryKey: ['bopoi', 'messages'], stale: true, refetchType: 'active' });
       queryClient.invalidateQueries({ queryKey: ['bopoi', 'answers'], stale: true, refetchType: 'active' });
     } else if (activeView === 'rooms' || activeView === 'room-detail') {
       queryClient.invalidateQueries({ queryKey: ['bopoi', 'rooms'], stale: true, refetchType: 'active' });
     }
-  }, [activeView, selectedRoomId, selectedMessage?.id, queryClient]);
+  }, [activeView, selectedRoomId, selectedMessage?.id, queryClient, isAuthScreen]);
 
   const { data: queriedAnswers } = useQuery({
     queryKey: ['bopoi', 'answers'],
     queryFn: () => fetchSyncedAnswers(),
-    staleTime: 30000,
-    refetchInterval: 60000,
+    enabled: !isAuthScreen,
+    staleTime: 60000,
+    refetchInterval: 180000,
     refetchIntervalInBackground: false,
   });
 
@@ -2827,12 +2839,13 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     enabled: Boolean(
       isSupabaseConfigured &&
         isAuthenticated &&
+        !isAuthScreen &&
         user.id &&
         user.username &&
         user.username !== 'student'
     ),
-    staleTime: 30000,
-    refetchInterval: 45000,
+    staleTime: 45000,
+    refetchInterval: 120000,
     refetchIntervalInBackground: false,
   });
 
@@ -2842,8 +2855,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await syncAdminTablesFromSupabase();
       return true;
     },
-    staleTime: 30000,
-    refetchInterval: activeView === 'admin' ? 45000 : 120000,
+    enabled: !isAuthScreen,
+    staleTime: 90000,
+    refetchInterval: activeView === 'admin' ? 90000 : 300000,
     refetchIntervalInBackground: false,
   });
 
@@ -2854,8 +2868,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         user.id || undefined,
         user.username && user.username !== 'student' ? user.username : undefined
       ),
-    staleTime: 45000,
-    refetchInterval: 90000,
+    enabled: !isAuthScreen,
+    staleTime: 90000,
+    refetchInterval: 300000,
     refetchIntervalInBackground: false,
   });
 
@@ -4569,17 +4584,42 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (!rpcRes.error && typeof rpcRes.data === 'string' && rpcRes.data.includes('@')) {
               targetEmail = rpcRes.data.trim().toLowerCase();
               resolvedFromProfile = true;
+            } else if (rpcRes.error && isSupabaseConnectivityError(rpcRes.error)) {
+              pendingAuthTransitionRef.current = false;
+              pendingAuthTransitionSinceRef.current = 0;
+              logSupabaseWarn('resolve_login_email_rpc', rpcRes.error);
+              return {
+                success: false,
+                error: formatFriendlyAuthError(rpcRes.error, 'login'),
+              };
             }
           } catch (err) {
             logSupabaseWarn('resolve_login_email_rpc', err);
+            if (isSupabaseConnectivityError(err)) {
+              pendingAuthTransitionRef.current = false;
+              pendingAuthTransitionSinceRef.current = 0;
+              return {
+                success: false,
+                error: formatFriendlyAuthError(err, 'login'),
+              };
+            }
           }
 
           if (!targetEmail) {
-            const { data: lookupRows } = await withAuthTimeout(
+            const { data: lookupRows, error: lookupError } = await withAuthTimeout(
               sb.from('profiles').select('id, username, email').ilike('username', query).limit(1),
               10000,
               'Request timed out — please check your connection and try again.'
             );
+            if (lookupError && isSupabaseConnectivityError(lookupError)) {
+              pendingAuthTransitionRef.current = false;
+              pendingAuthTransitionSinceRef.current = 0;
+              logSupabaseWarn('login_profile_lookup', lookupError);
+              return {
+                success: false,
+                error: formatFriendlyAuthError(lookupError, 'login'),
+              };
+            }
             const lookupRow = Array.isArray(lookupRows) ? lookupRows[0] : null;
             if (lookupRow) {
               preloadedProfile = lookupRow;
@@ -4631,17 +4671,9 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (error || !data?.user || !data?.session) {
           pendingAuthTransitionRef.current = false;
           pendingAuthTransitionSinceRef.current = 0;
-          const rawErr = error?.message || '';
-          const friendlyError = rawErr.toLowerCase().includes('email not confirmed')
-            ? 'Please confirm your email via the link sent to your inbox before logging in.'
-            : rawErr.toLowerCase().includes('invalid login credentials')
-            ? 'Incorrect username or password. Please check and try again.'
-            : rawErr.toLowerCase().includes('rate limit')
-            ? 'Too many login attempts. Please wait a minute and try again.'
-            : rawErr || 'Invalid username or password.';
           return {
             success: false,
-            error: friendlyError,
+            error: formatFriendlyAuthError(error, 'login'),
           };
         }
 
@@ -4791,7 +4823,7 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pendingAuthTransitionSinceRef.current = 0;
         return {
           success: false,
-          error: err?.message || 'Unable to sign in right now. Please try again.',
+          error: formatFriendlyAuthError(err, 'login'),
         };
       }
     }
@@ -4999,7 +5031,10 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 );
                 data = signInRes.data;
                 error = signInRes.error;
-              } else if (!json?.fallbackToClient && apiRes.status >= 400 && apiRes.status < 500) {
+              } else if (
+                json?.unreachable ||
+                (!json?.fallbackToClient && apiRes.status >= 400 && apiRes.status < 600)
+              ) {
                 pendingAuthTransitionRef.current = false;
                 pendingAuthTransitionSinceRef.current = 0;
                 return {
@@ -5007,7 +5042,11 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   error:
                     typeof json?.error === 'string' && json.error
                       ? json.error
-                      : 'Unable to create account. Please check your details.',
+                      : formatFriendlyAuthError(
+                          { status: apiRes.status, message: apiRes.error || '' },
+                          'signup',
+                          { isEmailFreeSignup, cleanUsername }
+                        ),
                 };
               }
             }
@@ -5043,19 +5082,12 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (error) {
           pendingAuthTransitionRef.current = false;
           pendingAuthTransitionSinceRef.current = 0;
-          const msg = error.message || '';
-          const friendly =
-            msg.toLowerCase().includes('rate limit') ||
-            msg.toLowerCase().includes('email rate')
-              ? 'Too many signups right now. Please wait a minute or add an optional email and try again.'
-              : msg.toLowerCase().includes('already registered')
-              ? isEmailFreeSignup
-                ? `@${cleanUsername} is already taken. Please choose another username.`
-                : 'An account with this email already exists. Try logging in instead.'
-              : msg || 'Unable to register account. Please check your details.';
           return {
             success: false,
-            error: friendly,
+            error: formatFriendlyAuthError(error, 'signup', {
+              isEmailFreeSignup,
+              cleanUsername,
+            }),
           };
         }
 
@@ -5150,7 +5182,10 @@ const BopoiInnerProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pendingAuthTransitionSinceRef.current = 0;
         return {
           success: false,
-          error: err?.message || 'Unable to register right now. Please try again.',
+          error: formatFriendlyAuthError(err, 'signup', {
+            isEmailFreeSignup,
+            cleanUsername,
+          }),
         };
       }
     }

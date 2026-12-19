@@ -43,9 +43,9 @@ function parseClientEnv() {
     };
   }
 
-  const supabaseUrl = result.data.VITE_SUPABASE_URL || '';
+  const supabaseUrl = (result.data.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
   const supabaseAnonKey = result.data.VITE_SUPABASE_ANON_KEY || '';
-  const appUrl = result.data.VITE_APP_URL || '';
+  const appUrl = (result.data.VITE_APP_URL || '').replace(/\/+$/, '');
 
   return {
     supabaseUrl,

@@ -5,6 +5,7 @@ import {
 import { getServerEnv } from '../src/server/env.js';
 import { logServerError, logServerWarn } from '../src/server/logger.js';
 import { sanitizeSafeMediaUrl } from '../src/utils/urlSanitizer.js';
+import { isSupabaseConnectivityError as isBackendConnectivityError } from '../src/lib/supabaseResilience.js';
 import { anonymousSignupSchema, parseAndValidateBody } from './validation.js';
 import type { ApiRequest, ApiResponse } from './retentionHandlers.js';
 
@@ -161,15 +162,31 @@ export async function handleAnonymousSignup(req: ApiRequest, res: ApiResponse) {
     const safeAvatar = sanitizeAvatarValue(body.avatarUrl);
     const syntheticEmail = `${rawUsername}@anon.bopoi.app`;
 
-    const [{ data: existingByUsername }, { data: existingByEmail }] = await Promise.all([
-      sb.from('profiles').select('id').ilike('username', rawUsername).limit(1),
-      sb.from('profiles').select('id').ilike('email', syntheticEmail).limit(1),
-    ]);
+    // Single query instead of 2 parallel queries to reduce DB connection load.
+    // Safe: rawUsername is strictly Zod-validated against /^[a-z0-9_]{3,30}$/.
+    const { data: existingMatches, error: lookupErr } = await sb
+      .from('profiles')
+      .select('id')
+      .or(`username.ilike.${rawUsername},email.ilike.${syntheticEmail}`)
+      .limit(1);
 
-    if (
-      (Array.isArray(existingByUsername) && existingByUsername.length > 0) ||
-      (Array.isArray(existingByEmail) && existingByEmail.length > 0)
-    ) {
+    if (lookupErr) {
+      if (isBackendConnectivityError(lookupErr)) {
+        const isPoolBusy = String(lookupErr.message || '').toLowerCase().includes('too many') || (lookupErr as any)?.status === 429;
+        logServerWarn('auth:signup', 'Supabase unreachable during pre-signup username check', lookupErr);
+        res.status(503).json({
+          ok: false,
+          unreachable: true,
+          error: isPoolBusy
+            ? 'Database is temporarily busy (too many active connections). Please wait a few seconds and try again.'
+            : 'Authentication server is temporarily unreachable (database connection timed out). Please try again shortly.',
+        });
+        return;
+      }
+      logServerWarn('auth:signup', 'Pre-signup profile lookup failed', lookupErr);
+    }
+
+    if (Array.isArray(existingMatches) && existingMatches.length > 0) {
       res.status(409).json({
         ok: false,
         error: `@${rawUsername} is already taken. Please choose another username.`,
@@ -193,6 +210,18 @@ export async function handleAnonymousSignup(req: ApiRequest, res: ApiResponse) {
     });
 
     if (createErr || !created?.user?.id) {
+      if (isBackendConnectivityError(createErr)) {
+        const isPoolBusy = String(createErr?.message || '').toLowerCase().includes('too many') || (createErr as any)?.status === 429;
+        logServerWarn('auth:signup', 'Supabase unreachable during admin.createUser', createErr);
+        res.status(503).json({
+          ok: false,
+          unreachable: true,
+          error: isPoolBusy
+            ? 'Database is temporarily busy (too many active connections). Please wait a few seconds and try again.'
+            : 'Authentication server is temporarily unreachable (database connection timed out). Please try again shortly.',
+        });
+        return;
+      }
       const msg = (createErr?.message || '').toLowerCase();
       if (msg.includes('already') || msg.includes('exists') || msg.includes('duplicate')) {
         res.status(409).json({

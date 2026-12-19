@@ -633,6 +633,8 @@ export async function getOrCreateUserTowerEmbedding(params: {
 }
 
 let realtimeConnecting = false;
+let activeVectorChannel: ReturnType<SupabaseClient['channel']> | null = null;
+let shutdownHookBound = false;
 
 export function startSupabaseVectorEdgeSubscription(): void {
   try {
@@ -645,9 +647,26 @@ export function startSupabaseVectorEdgeSubscription(): void {
   const sb = getServerSupabase();
   if (!sb || listenerStats.realtimeSubscribed || realtimeConnecting) return;
 
+  if (!shutdownHookBound) {
+    shutdownHookBound = true;
+    const cleanup = () => {
+      if (activeVectorChannel && serverSupabase) {
+        try {
+          void serverSupabase.removeChannel(activeVectorChannel);
+        } catch {
+          // ignore shutdown errors
+        }
+        activeVectorChannel = null;
+        listenerStats.realtimeSubscribed = false;
+      }
+    };
+    process.once('SIGTERM', cleanup);
+    process.once('SIGINT', cleanup);
+  }
+
   realtimeConnecting = true;
   try {
-    sb.channel('server_vector_edge_listener')
+    const channel = sb.channel('server_vector_edge_listener')
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'social_posts' },
@@ -682,6 +701,7 @@ export function startSupabaseVectorEdgeSubscription(): void {
           realtimeConnecting = false;
         }
       });
+    activeVectorChannel = channel;
   } catch (err) {
     realtimeConnecting = false;
     logServerWarn('vectorEdgeListener', 'Failed initializing Supabase Realtime vector listener', err);

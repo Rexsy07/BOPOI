@@ -113,6 +113,40 @@ interface CircuitState {
 }
 
 const circuitRegistry = new Map<string, CircuitState>();
+const GLOBAL_OVERLOAD_COOLDOWN_MS = 12_000;
+let globalOverloadUntil = 0;
+
+export function isGlobalSupabaseOverloaded(): boolean {
+  if (globalOverloadUntil <= 0) return false;
+  if (Date.now() < globalOverloadUntil) return true;
+  globalOverloadUntil = 0;
+  return false;
+}
+
+export function clearGlobalSupabaseOverload(): void {
+  globalOverloadUntil = 0;
+}
+
+function recordGlobalSupabaseOverload(ms = GLOBAL_OVERLOAD_COOLDOWN_MS): void {
+  globalOverloadUntil = Math.max(globalOverloadUntil, Date.now() + ms);
+}
+
+function isSevereDatabaseOverloadError(err: unknown): boolean {
+  if (!err) return false;
+  const anyErr = err as { status?: number; statusCode?: number; code?: string; message?: string };
+  const status = Number(anyErr.status ?? anyErr.statusCode ?? 0);
+  if (status === 429 || status === 522 || status === 524 || status === 544) return true;
+  const code = String(anyErr.code || '');
+  if (code === 'DatabaseTimeout' || code === 'SlowDown' || code === 'too_many_connections') return true;
+  const msg = String(anyErr.message || '').toLowerCase();
+  return (
+    msg.includes('too many connections') ||
+    msg.includes('too_many_connections') ||
+    msg.includes('databasetimeout') ||
+    msg.includes('error code 522') ||
+    msg.includes('522:')
+  );
+}
 
 export function isCircuitOpen(key: string): boolean {
   const state = circuitRegistry.get(key);
@@ -192,7 +226,20 @@ export function isTransientSupabaseError(err: unknown): boolean {
   const anyErr = err as { code?: string; status?: number; statusCode?: number; message?: string; name?: string };
   if (anyErr.code && TRANSIENT_PG_CODES.has(String(anyErr.code))) return true;
   const status = Number(anyErr.status ?? anyErr.statusCode ?? 0);
-  if (status === 408 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504) {
+  if (
+    status === 408 ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    status === 520 ||
+    status === 521 ||
+    status === 522 ||
+    status === 523 ||
+    status === 524 ||
+    status === 544
+  ) {
     return true;
   }
   const msg = String(anyErr.message || '').toLowerCase();
@@ -200,16 +247,148 @@ export function isTransientSupabaseError(err: unknown): boolean {
     anyErr.name === 'AbortError' ||
     msg.includes('timed out') ||
     msg.includes('timeout') ||
+    msg.includes('databasetimeout') ||
     msg.includes('failed to fetch') ||
     msg.includes('networkerror') ||
     msg.includes('network request failed') ||
     msg.includes('load failed') ||
     msg.includes('econnreset') ||
-    msg.includes('too many connections')
+    msg.includes('etimedout') ||
+    msg.includes('enotfound') ||
+    msg.includes('too many connections') ||
+    msg.includes('error code 522') ||
+    msg.includes('522:') ||
+    msg.includes('544')
   ) {
     return true;
   }
   return false;
+}
+
+export function isSupabaseConnectivityError(err: unknown): boolean {
+  if (!err) return false;
+  const anyErr = err as { code?: string; status?: number; statusCode?: number; message?: string; name?: string };
+  const status = Number(anyErr.status ?? anyErr.statusCode ?? 0);
+  if (
+    status === 0 &&
+    (anyErr.name === 'AbortError' || anyErr.name === 'TypeError')
+  ) {
+    const msg = String(anyErr.message || '').toLowerCase();
+    if (
+      msg.includes('timed out') ||
+      msg.includes('timeout') ||
+      msg.includes('fetch') ||
+      msg.includes('network') ||
+      msg.includes('load failed')
+    ) {
+      return true;
+    }
+  }
+  if (
+    status === 408 ||
+    status === 429 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    status === 520 ||
+    status === 521 ||
+    status === 522 ||
+    status === 523 ||
+    status === 524 ||
+    status === 544
+  ) {
+    return true;
+  }
+  if (
+    anyErr.code === 'DatabaseTimeout' ||
+    anyErr.code === 'SlowDown' ||
+    anyErr.code === 'too_many_connections' ||
+    (anyErr.code && ['57014', '53300', '53400', '08000', '08003', '08006', 'PGRST000', 'PGRST001'].includes(String(anyErr.code)))
+  ) {
+    return true;
+  }
+  const msg = String(anyErr.message || '').toLowerCase();
+  return (
+    anyErr.name === 'AbortError' ||
+    msg.includes('timed out') ||
+    msg.includes('timeout') ||
+    msg.includes('databasetimeout') ||
+    msg.includes('too many connections') ||
+    msg.includes('too_many_connections') ||
+    msg.includes('too many clients') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('fetch failed') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('load failed') ||
+    msg.includes('econnreset') ||
+    msg.includes('etimedout') ||
+    msg.includes('enotfound') ||
+    msg.includes('connection refused') ||
+    msg.includes('522') ||
+    msg.includes('544') ||
+    msg.includes('<!doctype') ||
+    msg.includes('<html') ||
+    msg.includes("unexpected token '<'") ||
+    msg.includes('json parse error') ||
+    msg.includes('cloudflare')
+  );
+}
+
+export function formatFriendlyAuthError(
+  err: unknown,
+  mode: 'login' | 'signup',
+  options?: { isEmailFreeSignup?: boolean; cleanUsername?: string }
+): string {
+  if (isSupabaseConnectivityError(err)) {
+    const rawMsg =
+      err && typeof err === 'object' && 'message' in err
+        ? String((err as { message?: unknown }).message || '').toLowerCase()
+        : '';
+    const errStatus =
+      err && typeof err === 'object' && 'status' in err
+        ? Number((err as { status?: unknown }).status)
+        : 0;
+    if (
+      errStatus === 429 ||
+      rawMsg.includes('too many connections') ||
+      rawMsg.includes('too_many_connections') ||
+      rawMsg.includes('too many clients')
+    ) {
+      return 'Database is temporarily busy (too many active connections). Please wait a few seconds and try again.';
+    }
+    return 'Authentication server is temporarily unreachable (database connection timed out). Please try again shortly.';
+  }
+  const raw =
+    typeof err === 'string'
+      ? err
+      : err && typeof err === 'object' && 'message' in err
+      ? String((err as { message?: unknown }).message || '')
+      : '';
+  const lower = raw.toLowerCase();
+
+  if (lower.includes('rate limit') || lower.includes('email rate')) {
+    return mode === 'signup'
+      ? 'Too many signups right now. Please wait a minute or add an optional email and try again.'
+      : 'Too many login attempts. Please wait a minute and try again.';
+  }
+
+  if (mode === 'login') {
+    if (lower.includes('email not confirmed')) {
+      return 'Please confirm your email via the link sent to your inbox before logging in.';
+    }
+    if (lower.includes('invalid login credentials')) {
+      return 'Incorrect username or password. Please check and try again.';
+    }
+    return raw || 'Invalid username or password.';
+  }
+
+  if (lower.includes('already registered') || lower.includes('already exists')) {
+    return options?.isEmailFreeSignup && options.cleanUsername
+      ? `@${options.cleanUsername} is already taken. Please choose another username.`
+      : 'An account with this email already exists. Try logging in instead.';
+  }
+  return raw || 'Unable to register account. Please check your details.';
 }
 
 function scrubSupabaseLogText(raw: string): string {
@@ -252,14 +431,14 @@ export async function runSupabaseRead<T>(
   fn: () => Promise<{ data: T | null; error: PostgrestError | Error | null }>,
   options?: { maxRetries?: number }
 ): Promise<{ data: T | null; error: PostgrestError | Error | null }> {
-  if (isCircuitOpen(operation)) {
+  if (isCircuitOpen(operation) || isGlobalSupabaseOverloaded()) {
     return {
       data: null,
       error: new Error(`Circuit breaker open for ${operation}; using cached fallback`),
     };
   }
 
-  const maxRetries = options?.maxRetries ?? 2;
+  const maxRetries = options?.maxRetries ?? 1;
   let lastError: PostgrestError | Error | null = null;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -267,10 +446,17 @@ export async function runSupabaseRead<T>(
       const res = await fn();
       if (!res.error) {
         recordCircuitSuccess(operation);
+        clearGlobalSupabaseOverload();
         return res;
       }
 
       lastError = res.error;
+      if (isSevereDatabaseOverloadError(res.error)) {
+        recordGlobalSupabaseOverload();
+        recordCircuitFailure(operation);
+        logSupabaseWarn(operation, res.error, { attempt: attempt + 1 });
+        return { data: null, error: res.error };
+      }
       if (!isTransientSupabaseError(res.error) || attempt === maxRetries) {
         if (isTransientSupabaseError(res.error)) {
           recordCircuitFailure(operation);
@@ -280,6 +466,12 @@ export async function runSupabaseRead<T>(
       }
     } catch (caught) {
       lastError = caught instanceof Error ? caught : new Error(String(caught));
+      if (isSevereDatabaseOverloadError(caught)) {
+        recordGlobalSupabaseOverload();
+        recordCircuitFailure(operation);
+        logSupabaseWarn(operation, caught, { attempt: attempt + 1 });
+        return { data: null, error: lastError };
+      }
       if (!isTransientSupabaseError(caught) || attempt === maxRetries) {
         recordCircuitFailure(operation);
         logSupabaseWarn(operation, caught, { attempt: attempt + 1 });
@@ -287,7 +479,7 @@ export async function runSupabaseRead<T>(
       }
     }
 
-    const backoffMs = Math.min(2500, 300 * Math.pow(2, attempt)) + Math.floor(Math.random() * 200);
+    const backoffMs = Math.min(2500, 350 * Math.pow(2, attempt)) + Math.floor(Math.random() * 200);
     await new Promise((resolve) => setTimeout(resolve, backoffMs));
   }
 

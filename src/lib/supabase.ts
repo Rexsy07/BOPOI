@@ -737,7 +737,7 @@ export async function fetchSupabaseSocialPosts(
   if (!supabase) return null;
   const sb = supabase;
   try {
-    const batchLimit = Math.min(300, Math.max(40, options?.limit || 180));
+    const batchLimit = Math.min(180, Math.max(30, options?.limit || 60));
 
     const runPostQuery = async (columns: string) => {
       let query = sb
@@ -752,7 +752,7 @@ export async function fetchSupabaseSocialPosts(
         .order('created_at', { ascending: false })
         .order('created_at', { referencedTable: 'post_comments', ascending: true })
         .limit(batchLimit)
-        .limit(50, { referencedTable: 'post_comments' });
+        .limit(30, { referencedTable: 'post_comments' });
 
       if (options?.beforeCreatedAt) {
         query = query.lt('created_at', options.beforeCreatedAt);
@@ -837,7 +837,7 @@ export async function fetchSupabaseSocialPosts(
             .from('poll_votes')
             .select('post_id, option_id, user_id')
             .in('post_id', pollPostIds)
-            .limit(2000)
+            .limit(500)
         : Promise.resolve({ data: null, error: null } as any),
     ]);
 
@@ -1430,10 +1430,10 @@ export async function fetchSupabaseRooms(currentUserId?: string): Promise<Commun
         )
         .order('created_at', { ascending: false })
         .order('created_at', { referencedTable: 'room_messages', ascending: false })
-        .limit(80)
-        .limit(80, { referencedTable: 'room_messages' })
-        .limit(500, { referencedTable: 'room_memberships' })
-        .limit(200, { referencedTable: 'room_presence' });
+        .limit(40)
+        .limit(40, { referencedTable: 'room_messages' })
+        .limit(200, { referencedTable: 'room_memberships' })
+        .limit(100, { referencedTable: 'room_presence' });
 
     const runCoreRoomsQuery = () =>
       sb
@@ -1447,9 +1447,9 @@ export async function fetchSupabaseRooms(currentUserId?: string): Promise<Commun
         )
         .order('created_at', { ascending: false })
         .order('created_at', { referencedTable: 'room_messages', ascending: false })
-        .limit(80)
-        .limit(80, { referencedTable: 'room_messages' })
-        .limit(500, { referencedTable: 'room_memberships' });
+        .limit(40)
+        .limit(40, { referencedTable: 'room_messages' })
+        .limit(200, { referencedTable: 'room_memberships' });
 
     const runMinimalRoomsQuery = () =>
       sb
@@ -1458,7 +1458,7 @@ export async function fetchSupabaseRooms(currentUserId?: string): Promise<Commun
           'id, name, description, category, members_count, online_count, icon_emoji, icon_bg, creator_user_id, creator_name, creator_alias, is_custom_room, is_anonymous_only, tags, created_at'
         )
         .order('created_at', { ascending: false })
-        .limit(80);
+        .limit(40);
 
     const { data: roomRows, error } = await runSupabaseRead<any[]>('fetch_community_rooms', async () => {
       if (!isExtendedSchemaBlocked('community_rooms_extended')) {
@@ -1466,19 +1466,21 @@ export async function fetchSupabaseRooms(currentUserId?: string): Promise<Commun
         if (!fullExtended.error) {
           return { data: (fullExtended.data as any[] | null) ?? null, error: null };
         }
-        if (isMissingColumnError(fullExtended.error)) {
-          blockExtendedSchemaTemporarily('community_rooms_extended');
+        // Only fall back on missing column / schema mismatch — never cascade 4x on timeouts or 429 pool exhaustion
+        if (!isMissingColumnError(fullExtended.error)) {
+          return { data: null, error: fullExtended.error };
         }
+        blockExtendedSchemaTemporarily('community_rooms_extended');
       }
 
       const fullCore = await runFullRoomsQuery(COMMUNITY_ROOM_CORE_COLUMNS);
-      if (!fullCore.error) {
-        return { data: (fullCore.data as any[] | null) ?? null, error: null };
+      if (!fullCore.error || !isMissingColumnError(fullCore.error)) {
+        return { data: (fullCore.data as any[] | null) ?? null, error: fullCore.error };
       }
 
       const coreWithMsgs = await runCoreRoomsQuery();
-      if (!coreWithMsgs.error) {
-        return { data: (coreWithMsgs.data as any[] | null) ?? null, error: null };
+      if (!coreWithMsgs.error || !isMissingColumnError(coreWithMsgs.error)) {
+        return { data: (coreWithMsgs.data as any[] | null) ?? null, error: coreWithMsgs.error };
       }
 
       const minimal = await runMinimalRoomsQuery();
@@ -1941,7 +1943,7 @@ export async function fetchSupabaseProfiles(
         .from('profiles')
         .select(columns)
         .order('followers_count', { ascending: false })
-        .limit(200);
+        .limit(120);
 
     const { data: rows, error } = await runSupabaseRead('fetch_profiles', async () => {
       if (isExtendedSchemaBlocked('profiles_extended')) {
@@ -2033,7 +2035,7 @@ export async function fetchSupabaseProfiles(
     const { data: followRows } = await supabase
       .from('user_follows')
       .select('follower_id, following_id, created_at')
-      .limit(2000);
+      .limit(600);
 
     const tombstones = getLocalUnfollowTombstones();
     const localEdges = getLocalFollowEdges();

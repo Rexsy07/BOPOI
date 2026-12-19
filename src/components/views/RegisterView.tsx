@@ -63,7 +63,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
   const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
   const [usernameStatus, setUsernameStatus] = useState<
-    'idle' | 'too-short' | 'checking' | 'available' | 'taken'
+    'idle' | 'too-short' | 'checking' | 'available' | 'taken' | 'unknown'
   >('idle');
   const [campus, setCampus] = useState('');
   const [showCampusPickerPage, setShowCampusPickerPage] = useState(false);
@@ -122,19 +122,35 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
 
     const timer = setTimeout(async () => {
       if (supabase) {
+        let abortTimer: ReturnType<typeof setTimeout> | null = null;
         try {
-          const { data } = await supabase
+          const checkPromise = supabase
             .from('profiles')
             .select('id')
             .ilike('username', clean)
             .limit(1);
+          const timeoutPromise = new Promise<never>((_, reject) => {
+            abortTimer = setTimeout(() => reject(new Error('Username check timed out')), 5000);
+          });
+          const { data, error } = await Promise.race([checkPromise, timeoutPromise]);
+          if (abortTimer) clearTimeout(abortTimer);
           if (cancelled) return;
+          if (error) {
+            logClientWarn('register_username_check', error);
+            setUsernameStatus('unknown');
+            return;
+          }
           if (Array.isArray(data) && data.length > 0) {
             setUsernameStatus('taken');
             return;
           }
         } catch (err) {
+          if (abortTimer) clearTimeout(abortTimer);
           logClientWarn('register_username_check', err);
+          if (!cancelled) {
+            setUsernameStatus('unknown');
+          }
+          return;
         }
       }
       if (!cancelled) {
@@ -751,6 +767,11 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
                       Checking availability...
                     </span>
                   )}
+                  {usernameStatus === 'unknown' && (
+                    <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                      Availability check unavailable right now
+                    </span>
+                  )}
                 </div>
                 <div className="relative">
                   <input
@@ -1015,7 +1036,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({ initialMode = 'login
               </div>
 
               {signupError && (
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-2 animate-in fade-in slide-in-from-top-1 duration-200">
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-rose-700 dark:text-rose-300 text-xs font-bold flex items-center gap-2 animate-in fade-in slide-in-from-top-1 duration-200">
                   <span className="w-4 h-4 rounded-full bg-rose-500 text-white flex items-center justify-center shrink-0">
                     <X className="w-2.5 h-2.5 stroke-[3]" />
                   </span>

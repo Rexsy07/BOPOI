@@ -82,10 +82,12 @@ function readRawEnv(): Record<string, string | undefined> {
   return {
     NODE_ENV: process.env.NODE_ENV,
     PORT: process.env.PORT,
-    SUPABASE_URL:
+    SUPABASE_URL: (
       process.env.VITE_SUPABASE_URL ||
       process.env.NEXT_PUBLIC_SUPABASE_URL ||
-      process.env.SUPABASE_URL,
+      process.env.SUPABASE_URL ||
+      ''
+    ).trim().replace(/\/+$/, '') || undefined,
     SUPABASE_ANON_KEY:
       process.env.VITE_SUPABASE_ANON_KEY ||
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
